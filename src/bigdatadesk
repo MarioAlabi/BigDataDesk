@@ -1448,7 +1448,11 @@ def optimize_videos(fps: str = "30", res: str = "1080") -> int:
             prev_profile = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         pass
-    same_profile = prev_profile.get("fps") == fps and prev_profile.get("res") == res
+    same_profile = (
+        prev_profile.get("fps") == fps
+        and prev_profile.get("res") == res
+        and prev_profile.get("codec_profile") == "fastdecode-v1"
+    )
 
     total = len(jobs)
     done_count = 0
@@ -1473,7 +1477,19 @@ def optimize_videos(fps: str = "30", res: str = "1080") -> int:
         cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src]
         if vf_parts:
             cmd.extend(["-vf", ",".join(vf_parts)])
-        cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", dst])
+        cmd.extend([
+            "-c:v", "libx264",
+            "-preset", "slow",
+            "-tune", "fastdecode",
+            "-bf", "0",
+            "-crf", "23",
+            "-maxrate", "8M",
+            "-bufsize", "16M",
+            "-pix_fmt", "yuv420p",
+            "-an",
+            "-movflags", "+faststart",
+            dst,
+        ])
 
         print(f"[{idx}/{total}] Optimizando {name} ({res}p @ {fps} fps)...", flush=True)
         res_proc = subprocess.run(cmd)
@@ -1483,7 +1499,7 @@ def optimize_videos(fps: str = "30", res: str = "1080") -> int:
         done_count += 1
 
     with open(meta_file, "w", encoding="utf-8") as f:
-        json.dump({"fps": fps, "res": res}, f, indent=2)
+        json.dump({"fps": fps, "res": res, "codec_profile": "fastdecode-v1"}, f, indent=2)
 
     save_state({"opt_fps": fps, "opt_res": res, "use_optimized_videos": True})
     if detect_status().get("wallpaper") == "video":
