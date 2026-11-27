@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 
-from PySide6.QtCore import QProcess, Qt, QTimer
+from PySide6.QtCore import QProcess, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStyle,
     QStyleOptionSlider,
+    QTabBar,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -143,12 +144,31 @@ def resolve_video_dir() -> str:
 
 
 VIDEO_DIR = resolve_video_dir()
+VIDEO_OPT_DIR = os.path.join(VIDEO_DIR, "Optimizadas")
 STATIC_DIR = os.path.expanduser("~/.local/share/wallpapers/Fondos")
 
 
 def run_gd(*args: str) -> str:
     res = subprocess.run([BIGDATADESK_BIN, *args], capture_output=True, text=True)
     return res.stdout.strip()
+
+
+class EqualTabBar(QTabBar):
+    """QTabBar whose tabs share the full available width equally without scroll arrows."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setExpanding(True)
+        self.setUsesScrollButtons(False)
+
+    def tabSizeHint(self, index: int) -> QSize:  # noqa: N802
+        s = super().tabSizeHint(index)
+        cnt = self.count()
+        parent = self.parentWidget()
+        if cnt > 0 and parent is not None and parent.width() > 0:
+            total = max(cnt, parent.contentsRect().width() - 4)
+            s.setWidth(total // cnt + (1 if index < (total % cnt) else 0))
+        return s
 
 
 class QuickPopup(QWidget):
@@ -168,6 +188,7 @@ class QuickPopup(QWidget):
         root.setSpacing(8)
 
         tabs = QTabWidget()
+        tabs.setTabBar(EqualTabBar(tabs))
         root.addWidget(tabs)
 
         # --- Pestaña 1: Fondos ---
@@ -255,6 +276,58 @@ class QuickPopup(QWidget):
         dir_row.addWidget(btn_vid_dir)
         dir_row.addWidget(btn_stat_dir)
         wp_layout.addLayout(dir_row)
+
+        # Sección aparte: Optimización y ahorro de energía/RAM
+        opt_group = QGroupBox("Optimización y ahorro")
+        opt_layout = QVBoxLayout(opt_group)
+        opt_layout.setContentsMargins(10, 10, 10, 10)
+        opt_layout.setSpacing(6)
+
+        self.pause_win_check = QCheckBox("Pausar video cuando haya ventanas visibles")
+        self.pause_win_check.setToolTip(
+            "Ahorra CPU, GPU y batería en laptops pausando el video incluso detrás de ventanas transparentes"
+        )
+        self.pause_win_check.toggled.connect(self._on_pause_win_toggled)
+        opt_layout.addWidget(self.pause_win_check)
+
+        cfg_row = QHBoxLayout()
+        cfg_row.addWidget(QLabel("Resolución:"))
+        self.opt_res_combo = QComboBox()
+        for val, lbl in (("720", "720p"), ("1080", "1080p"), ("1440", "1440p"), ("original", "Original")):
+            self.opt_res_combo.addItem(lbl, val)
+        self.opt_res_combo.setCurrentIndex(1)
+        cfg_row.addWidget(self.opt_res_combo)
+
+        cfg_row.addWidget(QLabel("FPS:"))
+        self.opt_fps_combo = QComboBox()
+        for val, lbl in (("24", "24 fps"), ("30", "30 fps"), ("60", "60 fps"), ("original", "Original")):
+            self.opt_fps_combo.addItem(lbl, val)
+        self.opt_fps_combo.setCurrentIndex(1)
+        cfg_row.addWidget(self.opt_fps_combo)
+        opt_layout.addLayout(cfg_row)
+
+        act_row = QHBoxLayout()
+        self.btn_optimize = QPushButton("Optimizar videos")
+        self.btn_optimize.setIcon(QIcon.fromTheme("video-x-generic"))
+        self.btn_optimize.clicked.connect(self._on_optimize_videos)
+        self.use_opt_check = QCheckBox("Usar optimizadas")
+        self.use_opt_check.toggled.connect(self._on_use_opt_toggled)
+        btn_opt_dir = QToolButton()
+        btn_opt_dir.setIcon(QIcon.fromTheme("folder-videos"))
+        btn_opt_dir.setToolTip("Abrir carpeta de videos optimizados")
+        btn_opt_dir.clicked.connect(self._open_opt_dir)
+        act_row.addWidget(self.btn_optimize)
+        act_row.addWidget(self.use_opt_check)
+        act_row.addStretch()
+        act_row.addWidget(btn_opt_dir)
+        opt_layout.addLayout(act_row)
+
+        self.opt_status_lbl = QLabel("Conserva tus originales intactos y guarda copias ligeras en Optimizadas/.")
+        self.opt_status_lbl.setWordWrap(True)
+        self.opt_status_lbl.setStyleSheet("font-size: 11px; opacity: 0.8;")
+        opt_layout.addWidget(self.opt_status_lbl)
+
+        wp_layout.addWidget(opt_group)
         wp_layout.addStretch()
         tabs.addTab(tab_wp, "Fondos")
 
@@ -468,6 +541,7 @@ class QuickPopup(QWidget):
         tabs.addTab(tab_upd, "Actualizar")
 
         self._upd_proc: QProcess | None = None
+        self._opt_proc: QProcess | None = None
         tabs.currentChanged.connect(lambda idx: self._check_update() if idx == 3 else None)
 
         self._sync_ui()
@@ -571,6 +645,46 @@ class QuickPopup(QWidget):
 
     def _on_rot_apply(self) -> None:
         self._exec("rotation", "on" if self.rot_check.isChecked() else "off", str(self.rot_spin.value()))
+
+    def _on_pause_win_toggled(self, checked: bool) -> None:
+        self._exec("pause-on-windows", "on" if checked else "off")
+
+    def _on_use_opt_toggled(self, checked: bool) -> None:
+        self._exec("use-optimized", "on" if checked else "off")
+
+    def _open_opt_dir(self) -> None:
+        target = VIDEO_OPT_DIR if os.path.isdir(VIDEO_OPT_DIR) else VIDEO_DIR
+        subprocess.Popen(["xdg-open", target])
+
+    def _on_optimize_videos(self) -> None:
+        if self._opt_proc is not None:
+            return
+        fps = str(self.opt_fps_combo.currentData() or "30")
+        res = str(self.opt_res_combo.currentData() or "1080")
+        self.btn_optimize.setEnabled(False)
+        self.btn_optimize.setText("Optimizando...")
+        self.opt_status_lbl.setText(f"Procesando videos a {res}p @ {fps} fps...")
+        proc = QProcess(self)
+        self._opt_proc = proc
+
+        def on_output() -> None:
+            lines = bytes(proc.readAllStandardOutput()).decode("utf-8", errors="replace").strip().splitlines()
+            if lines:
+                self.opt_status_lbl.setText(lines[-1])
+
+        def on_done(code: int, _status) -> None:
+            err = bytes(proc.readAllStandardError()).decode("utf-8", errors="replace").strip()
+            proc.deleteLater()
+            self._opt_proc = None
+            self.btn_optimize.setEnabled(True)
+            self.btn_optimize.setText("Optimizar videos")
+            self._sync_ui()
+            if code != 0 and err:
+                self.opt_status_lbl.setText(err.splitlines()[-1])
+
+        proc.readyReadStandardOutput.connect(on_output)
+        proc.finished.connect(on_done)
+        proc.start(BIGDATADESK_BIN, ["optimize-videos", fps, res])
 
     def _exec(self, *args: str) -> None:
         proc = QProcess(self)
@@ -774,6 +888,35 @@ class QuickPopup(QWidget):
 
         cur = str(st.get("current_file", "")).strip()
         self.file_label.setText(cur if cur else "—")
+
+        pause_win = bool(st.get("pause_on_windows", False))
+        self.pause_win_check.blockSignals(True)
+        self.pause_win_check.setChecked(pause_win)
+        self.pause_win_check.blockSignals(False)
+
+        use_opt = bool(st.get("use_optimized_videos", False))
+        opt_count = int(st.get("opt_count", 0))
+        orig_count = int(st.get("orig_count", 0))
+        self.use_opt_check.blockSignals(True)
+        self.use_opt_check.setChecked(use_opt)
+        self.use_opt_check.blockSignals(False)
+        self.use_opt_check.setEnabled(opt_count > 0)
+
+        if self._opt_proc is None:
+            r_idx = self.opt_res_combo.findData(str(st.get("opt_res", "1080")))
+            if r_idx >= 0:
+                self.opt_res_combo.setCurrentIndex(r_idx)
+            f_idx = self.opt_fps_combo.findData(str(st.get("opt_fps", "30")))
+            if f_idx >= 0:
+                self.opt_fps_combo.setCurrentIndex(f_idx)
+            if opt_count > 0:
+                self.opt_status_lbl.setText(
+                    f"{opt_count}/{orig_count} video(s) en Optimizadas/ · Originales intactos."
+                )
+            else:
+                self.opt_status_lbl.setText(
+                    "Conserva tus originales intactos y guarda copias ligeras en Optimizadas/."
+                )
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key.Key_Escape:

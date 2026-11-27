@@ -3,6 +3,13 @@
 ## 2026-11-27
 
 ### Añadido
+- **Optimización de videos y modo ahorro en `Fondos`:**
+  - Nuevo subcomando CLI `bigdatadesk optimize-videos [fps] [res]` (`24|30|60|original`, `720|1080|1440|original`): recodifica con `ffmpeg` (`libx264`, sin audio) hacia `~/Vídeos/Fondos/Optimizadas/` (y `Vertical/`) manteniendo los archivos originales intactos y omitiendo videos ya optimizados con el mismo perfil.
+  - Nuevo subcomando CLI `bigdatadesk use-optimized <on|off>` para alternar entre originales y copias optimizadas conservando el fondo actual.
+  - Nuevo subcomando CLI `bigdatadesk pause-on-windows <on|off>`: aplica `PauseMode=2` (*WindowVisible*) al instante en *Smart Video Wallpaper* para pausar el video cuando haya ventanas visibles y ahorrar CPU/GPU/batería.
+  - Nueva sección **«Optimización y ahorro»** en la pestaña **Fondos** de `bigdatadesk-popup` con selectores de resolución/FPS, botón **«Optimizar videos»**, checkbox **«Usar optimizadas»**, checkbox **«Pausar video cuando haya ventanas visibles»** y acceso directo a la carpeta `Optimizadas/`.
+- **Mejora visual en `bigdatadesk-popup`:**
+  - `EqualTabBar`: las 4 pestañas ahora se reparten el ancho completo de la ventana de forma uniforme y sin flechas de desplazamiento.
 - **Sincronización opcional de barras de KDE (`sync-panel`):**
   - Lanzador en el menú de aplicaciones (`~/.local/share/applications/bigdatadesk.desktop`) para abrir `bigdatadesk-popup` y reactivar `bigdatadesk-tray` si estaba cerrado.
   - Nuevo subcomando CLI `bigdatadesk sync-panel <on|off>` (desactivado por defecto para no ser intrusivo) y `bigdatadesk panel-opacity <25..100>` para controlar la opacidad de la barra por separado.
