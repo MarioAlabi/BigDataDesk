@@ -367,6 +367,44 @@ class QuickPopup(QWidget):
         glass_layout.addStretch()
         tabs.addTab(tab_glass, "Cristal")
 
+        # --- Pestaña 4: Actualizar ---
+        tab_upd = QWidget()
+        upd_layout = QVBoxLayout(tab_upd)
+        upd_layout.setContentsMargins(12, 14, 12, 12)
+        upd_layout.setSpacing(8)
+
+        upd_form = QFormLayout()
+        upd_form.setSpacing(6)
+        self.upd_installed_lbl = QLabel("—")
+        self.upd_remote_lbl = QLabel("—")
+        self.upd_msg_lbl = QLabel("—")
+        self.upd_msg_lbl.setWordWrap(True)
+        self.upd_msg_lbl.setStyleSheet("font-size: 11px; opacity: 0.85;")
+        self.upd_status_lbl = QLabel("Pulsa «Comprobar» para revisar GitHub.")
+        self.upd_status_lbl.setWordWrap(True)
+        upd_form.addRow("Instalada en PC:", self.upd_installed_lbl)
+        upd_form.addRow("Última en GitHub:", self.upd_remote_lbl)
+        upd_form.addRow("Último cambio:", self.upd_msg_lbl)
+        upd_layout.addLayout(upd_form)
+        upd_layout.addWidget(self.upd_status_lbl)
+
+        upd_btns = QHBoxLayout()
+        self.btn_check_upd = QPushButton("Comprobar")
+        self.btn_check_upd.setIcon(QIcon.fromTheme("view-refresh"))
+        self.btn_check_upd.clicked.connect(self._check_update)
+        self.btn_do_upd = QPushButton("Actualizar ahora")
+        self.btn_do_upd.setIcon(QIcon.fromTheme("system-software-update"))
+        self.btn_do_upd.setEnabled(False)
+        self.btn_do_upd.clicked.connect(self._run_update)
+        upd_btns.addWidget(self.btn_check_upd)
+        upd_btns.addWidget(self.btn_do_upd)
+        upd_layout.addLayout(upd_btns)
+        upd_layout.addStretch()
+        tabs.addTab(tab_upd, "Actualizar")
+
+        self._upd_proc: QProcess | None = None
+        tabs.currentChanged.connect(lambda idx: self._check_update() if idx == 3 else None)
+
         self._sync_ui()
 
     def _on_theme_selected(self, idx: int) -> None:
@@ -425,6 +463,76 @@ class QuickPopup(QWidget):
         proc = QProcess(self)
         proc.finished.connect(lambda _code, _status, p=proc: (p.deleteLater(), self._sync_ui()))
         proc.start(BIGDATADESK_BIN, list(args))
+
+    def _check_update(self) -> None:
+        if self._upd_proc is not None:
+            return
+        self.btn_check_upd.setEnabled(False)
+        self.upd_status_lbl.setText("Consultando GitHub...")
+        proc = QProcess(self)
+        self._upd_proc = proc
+
+        def on_done(_code: int, _status) -> None:
+            raw = bytes(proc.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
+            proc.deleteLater()
+            self._upd_proc = None
+            self.btn_check_upd.setEnabled(True)
+            try:
+                info = json.loads(raw)
+            except json.JSONDecodeError:
+                self.upd_status_lbl.setText("No se pudo comprobar la actualización.")
+                return
+            if not info.get("ok"):
+                self.upd_status_lbl.setText(str(info.get("error", "Error al comprobar.")))
+                self.btn_do_upd.setEnabled(False)
+                return
+
+            inst = f"{info.get('installed', '—')} ({info.get('installed_date', '')})".strip()
+            rem = f"{info.get('remote', '—')} ({info.get('remote_date', '')})".strip()
+            self.upd_installed_lbl.setText(inst)
+            self.upd_remote_lbl.setText(rem)
+            self.upd_msg_lbl.setText(str(info.get("remote_msg", "—")))
+
+            status = info.get("status", "up_to_date")
+            behind = int(info.get("behind", 0))
+            if status == "behind":
+                self.upd_status_lbl.setText(f"Hay {behind} actualización(es) disponible(s) en GitHub.")
+                self.btn_do_upd.setEnabled(True)
+            elif status == "uninstalled":
+                self.upd_status_lbl.setText("El repositorio local tiene cambios más recientes sin instalar.")
+                self.btn_do_upd.setEnabled(True)
+            else:
+                note = "BigDataDesk está al día." if info.get("fetch_ok", True) else "Al día localmente (sin conexión a GitHub)."
+                self.upd_status_lbl.setText(note)
+                self.btn_do_upd.setEnabled(False)
+
+        proc.finished.connect(on_done)
+        proc.start(BIGDATADESK_BIN, ["check-update"])
+
+    def _run_update(self) -> None:
+        if self._upd_proc is not None:
+            return
+        self.btn_check_upd.setEnabled(False)
+        self.btn_do_upd.setEnabled(False)
+        self.upd_status_lbl.setText("Descargando e instalando actualización...")
+        proc = QProcess(self)
+        self._upd_proc = proc
+
+        def on_done(code: int, _status) -> None:
+            proc.deleteLater()
+            self._upd_proc = None
+            self.btn_check_upd.setEnabled(True)
+            if code == 0:
+                self.upd_status_lbl.setText("¡Actualización completada! Reabre el panel si cambió la interfaz.")
+                self._check_update()
+                self._sync_ui()
+            else:
+                err = bytes(proc.readAllStandardError()).decode("utf-8", errors="replace").strip()
+                self.upd_status_lbl.setText(f"Error al actualizar (código {code}): {err[:160]}")
+                self.btn_do_upd.setEnabled(True)
+
+        proc.finished.connect(on_done)
+        proc.start(BIGDATADESK_BIN, ["update"])
 
     def _sync_ui(self) -> None:
         try:

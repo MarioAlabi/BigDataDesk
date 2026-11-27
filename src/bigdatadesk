@@ -15,6 +15,7 @@ import sys
 import urllib.parse
 
 STATE_FILE = os.path.expanduser("~/.config/bigdatadesk/state.json")
+MANIFEST_FILE = os.path.expanduser("~/.config/bigdatadesk/install-manifest.json")
 COLOR_SCHEME_DIR = os.path.expanduser("~/.local/share/color-schemes")
 PALETTE_DIR = os.path.expanduser("~/.local/share/org.gnome.Ptyxis/palettes")
 PALETTE_CACHE_DIR = os.path.expanduser("~/.cache/bigdatadesk/palettes")
@@ -427,6 +428,52 @@ def hsl_to_hex(h: float, s: float, l: float) -> str:
     return f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}"
 
 
+def relative_luminance(hex_color: str) -> float:
+    """Compute WCAG 2.1 relative luminance for a #rrggbb color."""
+    h = hex_color.lstrip("#")
+    channels = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def contrast_ratio(c1: str, c2: str) -> float:
+    l1, l2 = relative_luminance(c1), relative_luminance(c2)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def ensure_contrast(fg_hex: str, bg_hex: str, min_ratio: float = 4.5) -> str:
+    """Adjust foreground lightness (preserving hue/saturation) until WCAG min_ratio is met."""
+    if contrast_ratio(fg_hex, bg_hex) >= min_ratio:
+        return fg_hex
+    h_raw = fg_hex.lstrip("#")
+    r, g, b = (int(h_raw[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    hue, lig, sat = colorsys.rgb_to_hls(r, g, b)
+    lighten = relative_luminance(bg_hex) < 0.5
+    lo, hi = (lig, 1.0) if lighten else (0.0, lig)
+    best = hsl_to_hex(hue, sat, 1.0 if lighten else 0.0)
+    for _ in range(16):
+        mid = (lo + hi) * 0.5
+        cand = hsl_to_hex(hue, sat, mid)
+        if contrast_ratio(cand, bg_hex) >= min_ratio:
+            best = cand
+            if lighten:
+                hi = mid
+            else:
+                lo = mid
+        else:
+            if lighten:
+                lo = mid
+            else:
+                hi = mid
+    return best
+
+
+def best_fg_for_bg(bg_hex: str, dark_opt: str, light_opt: str = "#f8fafc") -> str:
+    """Pick whichever of dark_opt / light_opt yields higher WCAG contrast against bg_hex."""
+    return dark_opt if contrast_ratio(dark_opt, bg_hex) >= contrast_ratio(light_opt, bg_hex) else light_opt
+
+
 def dynamic_source_screen(screens: list[dict[str, object]] | None = None) -> int:
     """Return the screen ID from which dynamic colors should be extracted."""
     state = load_state()
@@ -576,17 +623,23 @@ def build_adaptive_palette(p_hsl: tuple[float, float, float], s_hsl: tuple[float
         "bg_alt": bg_alt,
         "bg_btn": bg_btn,
         "bg_inactive": bg_inactive,
-        "fg": fg,
-        "fg_dim": fg_dim,
-        "fg_muted": fg_muted,
-        "accent": accent,
-        "hover": hover,
-        "negative": "#f38ba8",
-        "neutral": "#f9e2af",
-        "positive": "#a6e3a1",
-        "visited": hover,
+        "fg": ensure_contrast(fg, bg_win, 7.0),
+        "fg_dim": ensure_contrast(fg_dim, bg_win, 5.5),
+        "fg_muted": ensure_contrast(fg_muted, bg_win, 3.2),
+        "accent": ensure_contrast(accent, bg_win, 4.5),
+        "hover": ensure_contrast(hover, bg_win, 4.5),
+        "negative": ensure_contrast("#f38ba8", bg_win, 4.5),
+        "neutral": ensure_contrast("#f9e2af", bg_win, 4.5),
+        "positive": ensure_contrast("#a6e3a1", bg_win, 4.5),
+        "visited": ensure_contrast(hover, bg_win, 4.5),
     }
-    pal.update(build_harmonized_ansi(h1, s1, h2, s2, accent, hover, fg, fg_dim, fg_muted))
+    ansi = build_harmonized_ansi(
+        h1, s1, h2, s2, pal["accent"], pal["hover"], pal["fg"], pal["fg_dim"], pal["fg_muted"]
+    )
+    for key, val in ansi.items():
+        ratio = 2.4 if key == "Color0" else (3.2 if key == "Color8" else (7.0 if key == "Color15" else (5.5 if key == "Color7" else 4.5)))
+        ansi[key] = ensure_contrast(val, bg_deep, ratio)
+    pal.update(ansi)
     return pal
 
 
@@ -621,6 +674,7 @@ def write_kde_colorscheme(scheme_id: str, display_name: str, p: dict[str, str]) 
             f"ForegroundVisited={vis}\n"
         )
 
+    sel_fg = hex_to_rgb_csv(best_fg_for_bg(p["accent"], p["bg_deep"], p["fg"]))
     content = (
         f"[ColorEffects:Disabled]\nColor={bg_w}\nColorAmount=0.5\nColorEffect=3\n"
         f"ContrastAmount=0.55\nContrastEffect=1\nIntensityAmount=0.1\nIntensityEffect=2\n\n"
@@ -630,7 +684,7 @@ def write_kde_colorscheme(scheme_id: str, display_name: str, p: dict[str, str]) 
         f"[Colors:Complementary]\nBackgroundAlternate={bg_b}\nBackgroundNormal={bg_d}\n{common_fg()}\n"
         f"[Colors:Header]\nBackgroundAlternate={bg_w}\nBackgroundNormal={bg_d},155\n{common_fg(fg, fg_d)}\n"
         f"[Colors:Header][Inactive]\nBackgroundAlternate={bg_d}\nBackgroundNormal={bg_i},155\n{common_fg(fg_d, fg_m)}\n"
-        f"[Colors:Selection]\nBackgroundAlternate={bg_a}\nBackgroundNormal={acc}\n{common_fg(bg_d, fg, bg_d)}\n"
+        f"[Colors:Selection]\nBackgroundAlternate={bg_a}\nBackgroundNormal={acc}\n{common_fg(sel_fg, fg, sel_fg)}\n"
         f"[Colors:Tooltip]\nBackgroundAlternate={bg_b}\nBackgroundNormal={bg_d}\n{common_fg(fg, fg_d)}\n"
         f"[Colors:View]\nBackgroundAlternate={bg_d}\nBackgroundNormal={bg_d}\n{common_fg()}\n"
         f"[Colors:Window]\nBackgroundAlternate={bg_b}\nBackgroundNormal={bg_w}\n{common_fg()}\n"
@@ -1161,9 +1215,120 @@ def step_wallpaper(delta: int) -> None:
         set_static_wallpaper(delta=delta)
 
 
+def load_manifest() -> dict[str, str]:
+    try:
+        with open(MANIFEST_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items()}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        pass
+    return {}
+
+
+def resolve_repo_dir() -> str | None:
+    cand = load_manifest().get("repo_dir", "")
+    if cand and os.path.isdir(os.path.join(cand, ".git")):
+        return cand
+    for fallback in (
+        os.path.expanduser("~/Proyectos/BigDataDesk"),
+        os.path.expanduser("~/BigDataDesk"),
+    ):
+        if os.path.isdir(os.path.join(fallback, ".git")):
+            return fallback
+    return None
+
+
+def check_update() -> dict[str, object]:
+    """Compare installed commit against local repo HEAD and origin/main."""
+    manifest = load_manifest()
+    repo_dir = resolve_repo_dir()
+    installed = manifest.get("installed_commit", "")
+    installed_date = manifest.get("installed_commit_date", "")
+
+    if not repo_dir:
+        return {
+            "ok": False,
+            "error": "No se encontró el repositorio local de BigDataDesk.",
+            "installed": installed or "desconocida",
+            "remote": "—",
+            "status": "unknown",
+        }
+
+    fetch_ok = True
+    try:
+        res = subprocess.run(
+            ["git", "-C", repo_dir, "fetch", "--quiet", "origin"],
+            capture_output=True, text=True, timeout=12,
+        )
+        fetch_ok = res.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        fetch_ok = False
+
+    local_head = run(["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"])
+    local_date = run(["git", "-C", repo_dir, "show", "-s", "--format=%cs", "HEAD"])
+    remote_head = run(["git", "-C", repo_dir, "rev-parse", "--short", "origin/main"]) or local_head
+    remote_date = run(["git", "-C", repo_dir, "show", "-s", "--format=%cs", "origin/main"]) or local_date
+    remote_msg = run(["git", "-C", repo_dir, "show", "-s", "--format=%s", "origin/main"])
+
+    behind_raw = run(["git", "-C", repo_dir, "rev-list", "--count", "HEAD..origin/main"])
+    behind = int(behind_raw) if behind_raw.isdigit() else 0
+
+    if not installed:
+        installed = local_head
+        installed_date = local_date
+
+    needs_install = bool(installed and local_head and installed != local_head)
+    if behind > 0:
+        status = "behind"
+    elif needs_install:
+        status = "uninstalled"
+    else:
+        status = "up_to_date"
+
+    return {
+        "ok": True,
+        "fetch_ok": fetch_ok,
+        "repo_dir": repo_dir,
+        "installed": installed,
+        "installed_date": installed_date,
+        "local": local_head,
+        "remote": remote_head,
+        "remote_date": remote_date,
+        "remote_msg": remote_msg,
+        "behind": behind,
+        "needs_install": needs_install,
+        "status": status,
+    }
+
+
+def apply_update() -> int:
+    """Pull origin/main if behind and run install.sh --skip-deps."""
+    repo_dir = resolve_repo_dir()
+    if not repo_dir:
+        print("No se encontró el repositorio local de BigDataDesk.", file=sys.stderr)
+        return 1
+
+    behind_raw = run(["git", "-C", repo_dir, "rev-list", "--count", "HEAD..origin/main"])
+    if behind_raw.isdigit() and int(behind_raw) > 0:
+        pull = subprocess.run(["git", "-C", repo_dir, "pull", "--ff-only"], text=True)
+        if pull.returncode != 0:
+            return pull.returncode
+
+    installer = os.path.join(repo_dir, "install.sh")
+    if not os.path.isfile(installer):
+        print(f"No existe {installer}", file=sys.stderr)
+        return 1
+    res = subprocess.run([installer, "--skip-deps"], text=True)
+    return res.returncode
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        print("Usage: bigdatadesk <status|theme|accent|icons|transparency|opacity|blur|protect-text|reset|monitor|wallpaper|rotation>", file=sys.stderr)
+        print(
+            "Usage: bigdatadesk <status|theme|accent|icons|transparency|opacity|blur|protect-text|reset|monitor|dynamic-monitor|reload-colors|wallpaper|rotation|check-update|update>",
+            file=sys.stderr,
+        )
         return 1
 
     cmd = argv[1]
@@ -1232,6 +1397,10 @@ def main(argv: list[str]) -> int:
             step_wallpaper(-1)
         else:
             raise SystemExit(f"Unknown wallpaper action: {arg}")
+    elif cmd == "check-update":
+        print(json.dumps(check_update()))
+    elif cmd == "update":
+        return apply_update()
     else:
         raise SystemExit(f"Unknown command: {cmd}")
     return 0

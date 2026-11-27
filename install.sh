@@ -475,10 +475,19 @@ EOF
   fi
 
   python3 - "$MANIFEST_FILE" "$REPO_DIR" <<'PY'
-import datetime, json, sys
+import datetime, json, subprocess, sys
 manifest_path, repo_dir = sys.argv[1], sys.argv[2]
+commit = ""
+commit_date = ""
+try:
+    commit = subprocess.check_output(["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], text=True).strip()
+    commit_date = subprocess.check_output(["git", "-C", repo_dir, "show", "-s", "--format=%cs", "HEAD"], text=True).strip()
+except Exception:
+    pass
 data = {
     "repo_dir": repo_dir,
+    "installed_commit": commit,
+    "installed_commit_date": commit_date,
     "updated_at": datetime.datetime.now().astimezone().isoformat(),
 }
 with open(manifest_path, "w", encoding="utf-8") as f:
