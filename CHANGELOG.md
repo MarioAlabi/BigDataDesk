@@ -5,7 +5,8 @@
 ### Añadido
 - **Sincronización opcional de barras de KDE (`sync-panel`):**
   - Nuevo subcomando CLI `bigdatadesk sync-panel <on|off>` (desactivado por defecto para no ser intrusivo).
-  - Nuevo checkbox **"Sincronizar barras de KDE"** en la pestaña **Cristal** de `bigdatadesk-popup`.
+  - Nuevo subcomando CLI `bigdatadesk install-panel-colorizer`: instala **Panel Colorizer** en `~/.local` (Fedora `dnf` / Arch `pacman`) y configura únicamente transparencia + difuminado en las barras existentes sin modificar su distribución, tamaño ni widgets.
+  - Nuevo checkbox **"Sincronizar barras de KDE"**, icono informativo (`ⓘ`) y botón **"Instalar y configurar"** / **"Aplicar a barras"** en la pestaña **Cristal** de `bigdatadesk-popup`.
   - En paneles nativos de KDE cambia entre modo `translucent` (Modo Cristal) y `opaque` (Modo Lectura).
   - Si el usuario tiene instalado **Panel Colorizer** (`luisbocanegra.panel.colorizer`), sincroniza directamente la opacidad (`alpha` proporcional al slider) y el difuminado (`blurBehind`) de sus barras sin alterar radios, padding ni widgets.
 

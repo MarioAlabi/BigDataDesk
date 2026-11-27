@@ -19,12 +19,14 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSlider,
     QSpinBox,
     QStyle,
     QStyleOptionSlider,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -365,12 +367,30 @@ class QuickPopup(QWidget):
         bottom_row.addWidget(btn_darkly)
         glass_layout.addLayout(bottom_row)
 
+        sync_row = QHBoxLayout()
         self.sync_panel_check = QCheckBox("Sincronizar barras de KDE")
         self.sync_panel_check.setToolTip(
-            "Opcional: cambia las barras entre translúcido/opaco (y ajusta Panel Colorizer si está presente)"
+            "Opcional: sincroniza la opacidad y el difuminado de tus barras con BigDataDesk"
         )
         self.sync_panel_check.toggled.connect(self._on_sync_panel_toggled)
-        glass_layout.addWidget(self.sync_panel_check)
+
+        self.btn_sync_info = QToolButton()
+        self.btn_sync_info.setIcon(QIcon.fromTheme("dialog-information"))
+        self.btn_sync_info.setAutoRaise(True)
+        self.btn_sync_info.setToolTip("Información sobre Panel Colorizer")
+        self.btn_sync_info.clicked.connect(self._show_panel_sync_info)
+
+        self.btn_install_colorizer = QPushButton("Instalar y configurar")
+        self.btn_install_colorizer.setToolTip(
+            "Instala Panel Colorizer y activa transparencia + blur sin cambiar tus barras ni widgets"
+        )
+        self.btn_install_colorizer.clicked.connect(self._install_panel_colorizer)
+
+        sync_row.addWidget(self.sync_panel_check)
+        sync_row.addWidget(self.btn_sync_info)
+        sync_row.addStretch()
+        sync_row.addWidget(self.btn_install_colorizer)
+        glass_layout.addLayout(sync_row)
         glass_layout.addStretch()
         tabs.addTab(tab_glass, "Cristal")
 
@@ -439,6 +459,37 @@ class QuickPopup(QWidget):
 
     def _on_sync_panel_toggled(self, checked: bool) -> None:
         self._exec("sync-panel", "on" if checked else "off")
+
+    def _show_panel_sync_info(self) -> None:
+        QMessageBox.information(
+            self,
+            "Sincronización con Panel Colorizer",
+            "Esta opción sincroniza la opacidad y el difuminado de tus barras con BigDataDesk.\n\n"
+            "• En KDE nativo (sin extras) solo alterna entre translúcido y opaco.\n"
+            "• Para obtener transparencia real y desenfoque de cristal en las barras, "
+            "se recomienda instalar Panel Colorizer.\n\n"
+            "El botón «Instalar y configurar» instala Panel Colorizer en tu usuario y aplica "
+            "únicamente transparencia y difuminado a tus barras actuales, sin cambiar su tamaño, "
+            "posición ni tus widgets.",
+        )
+
+    def _install_panel_colorizer(self) -> None:
+        self.btn_install_colorizer.setEnabled(False)
+        self.btn_install_colorizer.setText("Configurando...")
+        proc = QProcess(self)
+
+        def on_done(code: int, _status) -> None:
+            proc.deleteLater()
+            self._sync_ui()
+            if code != 0:
+                QMessageBox.warning(
+                    self,
+                    "Panel Colorizer",
+                    "No se pudo completar la instalación/configuración de Panel Colorizer.",
+                )
+
+        proc.finished.connect(on_done)
+        proc.start(BIGDATADESK_BIN, ["install-panel-colorizer"])
 
     def _on_opacity_changed(self, value: int) -> None:
         self.op_val.setText(f"{value}%")
@@ -653,9 +704,14 @@ class QuickPopup(QWidget):
         self.protect_check.blockSignals(False)
 
         sync_panel_on = bool(st.get("sync_panel", False))
+        has_pc = bool(st.get("has_panel_colorizer", False))
         self.sync_panel_check.blockSignals(True)
         self.sync_panel_check.setChecked(sync_panel_on)
         self.sync_panel_check.blockSignals(False)
+        self.btn_install_colorizer.setEnabled(True)
+        self.btn_install_colorizer.setText(
+            "Aplicar a barras" if has_pc else "Instalar y configurar"
+        )
 
         cur = str(st.get("current_file", "")).strip()
         self.file_label.setText(cur if cur else "—")
