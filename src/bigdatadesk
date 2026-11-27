@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import colorsys
 import glob
+import hashlib
 import json
 import os
 import re
@@ -13,7 +15,9 @@ import sys
 import urllib.parse
 
 STATE_FILE = os.path.expanduser("~/.config/bigdatadesk/state.json")
+COLOR_SCHEME_DIR = os.path.expanduser("~/.local/share/color-schemes")
 PALETTE_DIR = os.path.expanduser("~/.local/share/org.gnome.Ptyxis/palettes")
+PALETTE_CACHE_DIR = os.path.expanduser("~/.cache/bigdatadesk/palettes")
 KONSOLE_SCHEME = os.path.expanduser("~/.local/share/konsole/BigDataDesk.colorscheme")
 KWINRULES_FILE = os.path.expanduser("~/.config/kwinrulesrc")
 
@@ -105,6 +109,14 @@ THEMES: dict[str, dict[str, str]] = {
         "ptyxis": "BigDataDesk Gruvbox",
         "accent": "#7daea3",
         "wallpaper_subdir": "starship",
+    },
+    "adaptive": {
+        "label": "Adaptativo (Dinámico)",
+        "scheme": "BigDataDeskAdaptive",
+        "ptyxis": "BigDataDesk Adaptive",
+        "accent": "#7aa2f7",
+        "wallpaper_subdir": "tokyo-night",
+        "dynamic": "adaptive",
     },
 }
 
@@ -347,6 +359,7 @@ def detect_status() -> dict[str, object]:
     return {
         "theme": theme_slug,
         "accent": accent_hex,
+        "accent_mode": str(state.get("accent_mode", "dynamic" if theme_slug == "adaptive" else "manual")),
         "icons": icons,
         "transparency": transparency_mode,
         "opacity": ui_opacity,
@@ -354,6 +367,7 @@ def detect_status() -> dict[str, object]:
         "protect_text": protect_text,
         "wallpaper": wallpaper_mode,
         "monitor": monitor,
+        "dynamic_monitor": str(state.get("dynamic_monitor", "auto")),
         "screen_count": len(screens),
         "screens": screens,
         "current_file": os.path.basename(urllib.parse.unquote(cur_val)),
@@ -403,26 +417,347 @@ def sync_konsole_from_palette(pal_name: str, opacity: float | None = None) -> No
         f.write(txt)
 
 
-def apply_theme(slug: str) -> None:
+def hex_to_rgb_csv(hex_color: str) -> str:
+    h = hex_color.lstrip("#")
+    return f"{int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)}"
+
+
+def hsl_to_hex(h: float, s: float, l: float) -> str:
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, l)), max(0.0, min(1.0, s)))
+    return f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}"
+
+
+def dynamic_source_screen(screens: list[dict[str, object]] | None = None) -> int:
+    """Return the screen ID from which dynamic colors should be extracted."""
+    state = load_state()
+    if screens is None:
+        screens = query_screens()
+    valid_ids = {int(s["screen"]) for s in screens}
+    dyn_mon = str(state.get("dynamic_monitor", "auto"))
+    if dyn_mon.isdigit() and int(dyn_mon) in valid_ids:
+        return int(dyn_mon)
+    monitor = target_monitor(screens)
+    if monitor != "all" and monitor.isdigit() and int(monitor) in valid_ids:
+        return int(monitor)
+    return int(screens[0]["screen"]) if screens else 0
+
+
+def active_wallpaper_path() -> str | None:
+    """Resolve local file path of the reference monitor's current wallpaper."""
+    state = load_state()
+    screens = query_screens()
+    screen_check = dynamic_source_screen(screens)
+    ref_screen = next((s for s in screens if int(s["screen"]) == screen_check), screens[0])
+    wp_mode = "video" if "smart.video.wallpaper" in str(ref_screen.get("plugin", "")) else "static"
+    raw = str(state.get(f"last_{wp_mode}_{screen_check}", state.get(f"last_{wp_mode}", "")))
+    if raw.startswith("file://"):
+        raw = urllib.parse.unquote(raw[7:])
+    if raw and os.path.isfile(raw):
+        return raw
+    pool = list_videos() if wp_mode == "video" else list_static_wallpapers()
+    return pool[0] if pool else None
+
+
+def extract_rgb_samples(media_path: str, is_video: bool) -> list[bytes]:
+    """Decode a scaled 48x27 RGB24 frame directly via a single ffmpeg stdout pipe."""
+    if not shutil.which("ffmpeg"):
+        return []
+    if not is_video:
+        res = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", media_path, "-frames:v", "1",
+             "-vf", "scale=48:27:force_original_aspect_ratio=decrease", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            capture_output=True,
+        )
+        return [res.stdout] if res.returncode == 0 and len(res.stdout) >= 3 else []
+
+    for ss in ("1.5", "0"):
+        res = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", ss, "-i", media_path, "-frames:v", "1",
+             "-vf", "scale=48:27", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            capture_output=True,
+        )
+        if res.returncode == 0 and len(res.stdout) >= 3:
+            return [res.stdout]
+    return []
+
+
+def extract_dominant_hues(rgb_samples: list[bytes]) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Extract primary and secondary (h, s, l) colors from raw RGB24 byte buffers."""
+    buckets: dict[int, list[float]] = {i: [0.0, 0.0, 0.0, 0.0] for i in range(36)}
+    total_rgb = [0.0, 0.0, 0.0, 0.0]
+
+    for buf in rgb_samples:
+        limit = len(buf) - (len(buf) % 3)
+        for off in range(0, limit, 3):
+            r = buf[off] / 255.0
+            g = buf[off + 1] / 255.0
+            b = buf[off + 2] / 255.0
+            total_rgb[0] += r
+            total_rgb[1] += g
+            total_rgb[2] += b
+            total_rgb[3] += 1.0
+            hue, lig, sat = colorsys.rgb_to_hls(r, g, b)
+            if sat < 0.18 or lig < 0.08 or lig > 0.90:
+                continue
+            weight = (sat ** 2.2) * (1.0 - abs(lig - 0.52) * 1.1)
+            b_idx = int(hue * 36) % 36
+            buckets[b_idx][0] += weight
+            buckets[b_idx][1] += hue * weight
+            buckets[b_idx][2] += sat * weight
+            buckets[b_idx][3] += lig * weight
+
+    ranked = sorted(buckets.items(), key=lambda kv: kv[1][0], reverse=True)
+    if ranked[0][1][0] <= 0.0:
+        n = max(1.0, total_rgb[3])
+        h0, l0, s0 = colorsys.rgb_to_hls(total_rgb[0] / n, total_rgb[1] / n, total_rgb[2] / n)
+        if s0 < 0.15:
+            return (0.60, 0.65, 0.65), (0.50, 0.55, 0.65)
+        return (h0, max(0.35, s0), 0.62), ((h0 + 0.10) % 1.0, max(0.35, s0), 0.65)
+
+    def bucket_hsl(vals: list[float]) -> tuple[float, float, float]:
+        w = vals[0]
+        return (vals[1] / w, vals[2] / w, vals[3] / w)
+
+    b1_idx, b1_vals = ranked[0]
+    p_hsl = bucket_hsl(b1_vals)
+    s_hsl: tuple[float, float, float] = ((p_hsl[0] + 0.09) % 1.0, p_hsl[1], p_hsl[2])
+    for b_idx, b_vals in ranked[1:]:
+        if b_vals[0] <= 0.0:
+            break
+        dist = min(abs(b_idx - b1_idx), 36 - abs(b_idx - b1_idx))
+        if dist >= 4:
+            s_hsl = bucket_hsl(b_vals)
+            break
+    return p_hsl, s_hsl
+
+
+def build_harmonized_ansi(
+    h1: float, s1: float, h2: float, s2: float, accent: str, hover: str, fg: str, fg_dim: str, fg_muted: str
+) -> dict[str, str]:
+    """Generate 16 harmonized ANSI terminal colors preserving semantic red/green/yellow readability."""
+    return {
+        "Color0": hsl_to_hex(h1, min(0.20, s1 * 0.35), 0.24),
+        "Color1": hsl_to_hex(0.97, 0.72, 0.68),
+        "Color2": hsl_to_hex(0.36, 0.58, 0.66),
+        "Color3": hsl_to_hex(0.11, 0.72, 0.72),
+        "Color4": accent,
+        "Color5": hover,
+        "Color6": hsl_to_hex((h1 + 0.48) % 1.0 if abs(h1 - 0.5) > 0.15 else h2, 0.60, 0.68),
+        "Color7": fg_dim,
+        "Color8": fg_muted,
+        "Color9": hsl_to_hex(0.97, 0.80, 0.74),
+        "Color10": hsl_to_hex(0.36, 0.66, 0.72),
+        "Color11": hsl_to_hex(0.11, 0.80, 0.78),
+        "Color12": hsl_to_hex(h1, min(0.92, s1 + 0.12), 0.76),
+        "Color13": hsl_to_hex(h2, min(0.90, s2 + 0.12), 0.78),
+        "Color14": hsl_to_hex((h1 + 0.48) % 1.0 if abs(h1 - 0.5) > 0.15 else h2, 0.68, 0.75),
+        "Color15": fg,
+    }
+
+
+def build_adaptive_palette(p_hsl: tuple[float, float, float], s_hsl: tuple[float, float, float]) -> dict[str, str]:
+    """Build BigDataDesk's frosted-glass adaptive palette tuned for dark translucency."""
+    h1, s1, _ = p_hsl
+    h2, s2, _ = s_hsl
+    bg_deep = hsl_to_hex(h1, max(0.32, min(0.52, s1 * 0.65)), 0.08)
+    bg_win = hsl_to_hex(h1, max(0.28, min(0.46, s1 * 0.58)), 0.13)
+    bg_alt = hsl_to_hex(h1, max(0.28, min(0.45, s1 * 0.55)), 0.18)
+    bg_btn = hsl_to_hex(h1, max(0.25, min(0.42, s1 * 0.50)), 0.22)
+    bg_inactive = hsl_to_hex(h1, max(0.24, min(0.40, s1 * 0.48)), 0.06)
+    fg = hsl_to_hex(h1, 0.24, 0.92)
+    fg_dim = hsl_to_hex(h1, 0.20, 0.76)
+    fg_muted = hsl_to_hex(h1, 0.16, 0.52)
+    accent = hsl_to_hex(h1, max(0.75, min(0.95, s1)), 0.62)
+    hover = hsl_to_hex(h2, max(0.70, min(0.92, s2)), 0.68)
+
+    pal: dict[str, str] = {
+        "bg_deep": bg_deep,
+        "bg_win": bg_win,
+        "bg_alt": bg_alt,
+        "bg_btn": bg_btn,
+        "bg_inactive": bg_inactive,
+        "fg": fg,
+        "fg_dim": fg_dim,
+        "fg_muted": fg_muted,
+        "accent": accent,
+        "hover": hover,
+        "negative": "#f38ba8",
+        "neutral": "#f9e2af",
+        "positive": "#a6e3a1",
+        "visited": hover,
+    }
+    pal.update(build_harmonized_ansi(h1, s1, h2, s2, accent, hover, fg, fg_dim, fg_muted))
+    return pal
+
+
+def write_kde_colorscheme(scheme_id: str, display_name: str, p: dict[str, str]) -> None:
+    os.makedirs(COLOR_SCHEME_DIR, exist_ok=True)
+    bg_d = hex_to_rgb_csv(p["bg_deep"])
+    bg_w = hex_to_rgb_csv(p["bg_win"])
+    bg_a = hex_to_rgb_csv(p["bg_alt"])
+    bg_b = hex_to_rgb_csv(p["bg_btn"])
+    bg_i = hex_to_rgb_csv(p["bg_inactive"])
+    fg = hex_to_rgb_csv(p["fg"])
+    fg_d = hex_to_rgb_csv(p["fg_dim"])
+    fg_m = hex_to_rgb_csv(p["fg_muted"])
+    acc = hex_to_rgb_csv(p["accent"])
+    hov = hex_to_rgb_csv(p["hover"])
+    neg = hex_to_rgb_csv(p["negative"])
+    neu = hex_to_rgb_csv(p["neutral"])
+    pos = hex_to_rgb_csv(p["positive"])
+    vis = hex_to_rgb_csv(p["visited"])
+
+    def common_fg(normal: str = fg, inactive: str = fg_m, active: str = acc) -> str:
+        return (
+            f"DecorationFocus={acc}\n"
+            f"DecorationHover={hov}\n"
+            f"ForegroundActive={active}\n"
+            f"ForegroundInactive={inactive}\n"
+            f"ForegroundLink={acc}\n"
+            f"ForegroundNegative={neg}\n"
+            f"ForegroundNeutral={neu}\n"
+            f"ForegroundNormal={normal}\n"
+            f"ForegroundPositive={pos}\n"
+            f"ForegroundVisited={vis}\n"
+        )
+
+    content = (
+        f"[ColorEffects:Disabled]\nColor={bg_w}\nColorAmount=0.5\nColorEffect=3\n"
+        f"ContrastAmount=0.55\nContrastEffect=1\nIntensityAmount=0.1\nIntensityEffect=2\n\n"
+        f"[ColorEffects:Inactive]\nChangeSelectionColor=true\nColor={bg_d}\nColorAmount=0.05\n"
+        f"ColorEffect=2\nContrastAmount=0.1\nContrastEffect=2\nEnable=false\nIntensityAmount=0\nIntensityEffect=0\n\n"
+        f"[Colors:Button]\nBackgroundAlternate={bg_a}\nBackgroundNormal={bg_b}\n{common_fg()}\n"
+        f"[Colors:Complementary]\nBackgroundAlternate={bg_b}\nBackgroundNormal={bg_d}\n{common_fg()}\n"
+        f"[Colors:Header]\nBackgroundAlternate={bg_w}\nBackgroundNormal={bg_d},155\n{common_fg(fg, fg_d)}\n"
+        f"[Colors:Header][Inactive]\nBackgroundAlternate={bg_d}\nBackgroundNormal={bg_i},155\n{common_fg(fg_d, fg_m)}\n"
+        f"[Colors:Selection]\nBackgroundAlternate={bg_a}\nBackgroundNormal={acc}\n{common_fg(bg_d, fg, bg_d)}\n"
+        f"[Colors:Tooltip]\nBackgroundAlternate={bg_b}\nBackgroundNormal={bg_d}\n{common_fg(fg, fg_d)}\n"
+        f"[Colors:View]\nBackgroundAlternate={bg_d}\nBackgroundNormal={bg_d}\n{common_fg()}\n"
+        f"[Colors:Window]\nBackgroundAlternate={bg_b}\nBackgroundNormal={bg_w}\n{common_fg()}\n"
+        f"[General]\nColorScheme={scheme_id}\nName={display_name}\nshadeSortColumn=true\n\n"
+        f"[KDE]\ncontrast=4\nframeContrast=0.2\n\n"
+        f"[WM]\nactiveBackground={bg_d},155\nactiveBlend={fg}\nactiveForeground={fg}\n"
+        f"inactiveBackground={bg_i},140\ninactiveBlend={fg_m}\ninactiveForeground={fg_d}\n"
+    )
+    with open(os.path.join(COLOR_SCHEME_DIR, f"{scheme_id}.colors"), "w", encoding="utf-8") as f:
+        f.write(content)
+
+
+def write_ptyxis_palette(pal_name: str, p: dict[str, str]) -> None:
+    os.makedirs(PALETTE_DIR, exist_ok=True)
+    lines = [
+        "[Palette]",
+        f"Name={pal_name}",
+        f"Background={p['bg_deep'].upper()}",
+        f"Foreground={p['fg'].upper()}",
+        f"Cursor={p['accent'].upper()}",
+    ]
+    for i in range(16):
+        lines.append(f"Color{i}={p[f'Color{i}'].upper()}")
+    with open(os.path.join(PALETTE_DIR, f"{pal_name}.palette"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def generate_dynamic_theme(mode: str, cfg: dict[str, str], force: bool = False) -> str:
+    """Extract wallpaper colors (with disk cache) and write KDE + Ptyxis theme files."""
+    wp = active_wallpaper_path()
+    if not wp:
+        return cfg["accent"]
+
+    st = os.stat(wp)
+    cache_key = hashlib.sha1(f"{mode}:{wp}:{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()[:16]
+    cache_file = os.path.join(PALETTE_CACHE_DIR, f"{mode}_{cache_key}.json")
+
+    pal: dict[str, str] | None = None
+    if not force and os.path.isfile(cache_file):
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, dict) and "accent" in loaded:
+                    pal = loaded
+        except (OSError, json.JSONDecodeError):
+            pal = None
+
+    if pal is None:
+        rgb_samples = extract_rgb_samples(wp, wp.lower().endswith(VIDEO_EXTENSIONS))
+        p_hsl, s_hsl = extract_dominant_hues(rgb_samples)
+        pal = build_adaptive_palette(p_hsl, s_hsl)
+
+        os.makedirs(PALETTE_CACHE_DIR, exist_ok=True)
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump(pal, f, indent=2)
+
+    write_kde_colorscheme(cfg["scheme"], cfg["ptyxis"], pal)
+    write_ptyxis_palette(cfg["ptyxis"], pal)
+    return pal["accent"]
+
+
+def apply_theme(slug: str, force_dynamic: bool = False) -> None:
     if slug not in THEMES:
         raise SystemExit(f"Unknown theme: {slug}")
     cfg = THEMES[slug]
-    run(["plasma-apply-colorscheme", cfg["scheme"]])
-    run(["plasma-apply-colorscheme", "--accent-color", cfg["accent"]])
+    is_dynamic = "dynamic" in cfg
+    accent = generate_dynamic_theme(cfg["dynamic"], cfg, force=force_dynamic) if is_dynamic else cfg["accent"]
+
+    if is_dynamic:
+        kwrite("kdeglobals", "General", "AccentColor", "")
+        if kread("kdeglobals", "General", "ColorScheme", "") == cfg["scheme"]:
+            kwrite("kdeglobals", "General", "ColorScheme", "")
+        run(["plasma-apply-colorscheme", cfg["scheme"]])
+    else:
+        run(["plasma-apply-colorscheme", cfg["scheme"]])
+        run(["plasma-apply-colorscheme", "--accent-color", accent])
 
     schema = ptyxis_profile_schema()
     if schema:
         run(["gsettings", "set", schema, "palette", cfg["ptyxis"]])
 
     sync_konsole_from_palette(cfg["ptyxis"])
-    save_state({"theme": slug, "accent": cfg["accent"]})
+    save_state({
+        "theme": slug,
+        "accent": accent,
+        "accent_mode": "dynamic" if is_dynamic else "manual",
+    })
 
 
-def apply_accent(hex_color: str) -> None:
-    hex_color = hex_color.strip()
-    if not re.fullmatch(r"#[0-9a-fA-F]{6}", hex_color):
-        raise SystemExit(f"Invalid hex color: {hex_color}")
-    hex_color = hex_color.lower()
+def extract_adaptive_palette(force: bool = False) -> dict[str, str] | None:
+    """Extract (or load from cache) the adaptive palette for the active wallpaper."""
+    wp = active_wallpaper_path()
+    if not wp:
+        return None
+    st = os.stat(wp)
+    cache_key = hashlib.sha1(f"adaptive:{wp}:{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()[:16]
+    cache_file = os.path.join(PALETTE_CACHE_DIR, f"adaptive_{cache_key}.json")
+
+    if not force and os.path.isfile(cache_file):
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, dict) and "accent" in loaded:
+                    return loaded
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    rgb_samples = extract_rgb_samples(wp, wp.lower().endswith(VIDEO_EXTENSIONS))
+    p_hsl, s_hsl = extract_dominant_hues(rgb_samples)
+    pal = build_adaptive_palette(p_hsl, s_hsl)
+
+    os.makedirs(PALETTE_CACHE_DIR, exist_ok=True)
+    with open(cache_file, "w", encoding="utf-8") as f:
+        json.dump(pal, f, indent=2)
+    return pal
+
+
+def apply_accent(hex_color: str, force_dynamic: bool = False) -> None:
+    arg = hex_color.strip()
+    is_dynamic = arg.lower() == "dynamic"
+    if is_dynamic:
+        pal = extract_adaptive_palette(force=force_dynamic)
+        hex_color = pal["accent"] if pal else str(load_state().get("accent", "#7aa2f7"))
+    else:
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", arg):
+            raise SystemExit(f"Invalid hex color: {arg}")
+        hex_color = arg.lower()
 
     run(["plasma-apply-colorscheme", "--accent-color", hex_color])
 
@@ -438,7 +773,7 @@ def apply_accent(hex_color: str) -> None:
                 f.write(new_content)
             run(["gsettings", "set", schema, "palette", pal_name])
 
-    save_state({"accent": hex_color})
+    save_state({"accent": hex_color, "accent_mode": "dynamic" if is_dynamic else "manual"})
 
 
 def apply_icons(theme_name: str) -> None:
@@ -718,6 +1053,25 @@ for (var i = 0; i < ds.length; i++) {{
     run([qdbus_bin(), "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js])
 
 
+def sync_dynamic_after_wallpaper(changed_screens: list[dict[str, object]]) -> None:
+    """Re-apply dynamic theme/accent only if the dynamic source monitor was among changed screens."""
+    st = detect_status()
+    cur_theme = str(st["theme"])
+    is_dyn_theme = "dynamic" in THEMES.get(cur_theme, {})
+    is_dyn_accent = st.get("accent_mode") == "dynamic"
+    if not is_dyn_theme and not is_dyn_accent:
+        return
+
+    src_sid = dynamic_source_screen()
+    if not any(int(s["screen"]) == src_sid for s in changed_screens):
+        return
+
+    if is_dyn_theme:
+        apply_theme(cur_theme)
+    elif is_dyn_accent:
+        apply_accent("dynamic")
+
+
 def set_video_wallpaper(target: str | None = None, delta: int = 0) -> None:
     screens_all = query_screens()
     target = target or target_monitor(screens_all)
@@ -747,6 +1101,7 @@ def set_video_wallpaper(target: str | None = None, delta: int = 0) -> None:
         updates["last_video"] = chosen
 
     save_state(updates)
+    sync_dynamic_after_wallpaper(screens)
 
 
 def set_static_wallpaper(target: str | None = None, delta: int = 0) -> None:
@@ -781,6 +1136,7 @@ def set_static_wallpaper(target: str | None = None, delta: int = 0) -> None:
         updates["last_static"] = chosen
 
     save_state(updates)
+    sync_dynamic_after_wallpaper(screens)
 
 
 def set_rotation(enabled: bool, minutes: int | None = None) -> None:
@@ -837,6 +1193,29 @@ def main(argv: list[str]) -> int:
         if arg != "all" and not arg.isdigit():
             raise SystemExit(f"Unknown monitor target: {arg}")
         save_state({"monitor": arg})
+        st = detect_status()
+        if str(st.get("dynamic_monitor", "auto")) == "auto":
+            if "dynamic" in THEMES.get(str(st["theme"]), {}):
+                apply_theme(str(st["theme"]))
+            elif st.get("accent_mode") == "dynamic":
+                apply_accent("dynamic")
+    elif cmd == "dynamic-monitor":
+        if arg != "auto" and not arg.isdigit():
+            raise SystemExit(f"Unknown dynamic-monitor target: {arg}")
+        save_state({"dynamic_monitor": arg})
+        st = detect_status()
+        if "dynamic" in THEMES.get(str(st["theme"]), {}):
+            apply_theme(str(st["theme"]))
+        elif st.get("accent_mode") == "dynamic":
+            apply_accent("dynamic")
+    elif cmd == "reload-colors":
+        st = detect_status()
+        if "dynamic" in THEMES.get(str(st["theme"]), {}):
+            apply_theme(str(st["theme"]), force_dynamic=True)
+        elif st.get("accent_mode") == "dynamic":
+            apply_accent("dynamic", force_dynamic=True)
+        else:
+            apply_theme(str(st["theme"]))
     elif cmd == "rotation":
         if arg not in ("on", "off"):
             raise SystemExit(f"Unknown rotation flag: {arg}")

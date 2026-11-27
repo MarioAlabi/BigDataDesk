@@ -8,13 +8,15 @@ import os
 import subprocess
 import sys
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtCore import QProcess, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStyle,
     QStyleOptionSlider,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -82,6 +85,63 @@ class JumpSlider(QSlider):
 
 BIGDATADESK_BIN = os.path.expanduser("~/.local/bin/bigdatadesk")
 
+THEMES: list[tuple[str, str]] = [
+    ("tokyo-night", "Tokyo Night"),
+    ("ethereal", "Ethereal"),
+    ("kanagawa", "Kanagawa"),
+    ("nord", "Nord"),
+    ("catppuccin", "Catppuccin"),
+    ("matte-black", "Matte Black (Rojo)"),
+    ("jade-horse", "Jade Horse"),
+    ("everforest", "Everforest"),
+    ("gruvbox", "Gruvbox"),
+    ("adaptive", "Adaptativo (Dinámico)"),
+]
+
+ACCENTS: list[tuple[str, str]] = [
+    ("#0db9d7", "Cian Neón"),
+    ("#7aa2f7", "Azul Eléctrico"),
+    ("#89b4fa", "Lavanda"),
+    ("#7d82d9", "Índigo"),
+    ("#ff1e38", "Rojo Neón"),
+    ("#8bcbb1", "Verde Jade"),
+    ("#e68e0d", "Ámbar"),
+]
+
+ICONS: list[tuple[str, str]] = [
+    ("Neonyt-Dark-Icons", "Neonyt (Azul neón)"),
+    ("Sweet-Red", "Sweet-Red (Contorno rojo)"),
+    ("Sweet-Red-Filled", "Sweet-Red-Filled (Relleno rojo)"),
+    ("Tela-circle", "Tela Circle"),
+]
+
+
+def color_icon(hex_color: str) -> QIcon:
+    pm = QPixmap(14, 14)
+    pm.fill(QColor(hex_color))
+    return QIcon(pm)
+
+
+def resolve_video_dir() -> str:
+    home = os.path.expanduser("~")
+    es_dir = os.path.join(home, "Vídeos", "Fondos")
+    try:
+        res = subprocess.run(["xdg-user-dir", "VIDEOS"], capture_output=True, text=True)
+        xdg_videos = res.stdout.strip()
+    except OSError:
+        xdg_videos = ""
+    if xdg_videos and os.path.abspath(xdg_videos) != os.path.abspath(home):
+        cand = os.path.join(xdg_videos, "Fondos")
+        if os.path.isdir(cand) or not os.path.isdir(es_dir):
+            return cand
+    if os.path.isdir(es_dir):
+        return es_dir
+    return os.path.join(home, "Videos", "Fondos")
+
+
+VIDEO_DIR = resolve_video_dir()
+STATIC_DIR = os.path.expanduser("~/.local/share/wallpapers/Fondos")
+
 
 def run_gd(*args: str) -> str:
     res = subprocess.run([BIGDATADESK_BIN, *args], capture_output=True, text=True)
@@ -91,18 +151,27 @@ def run_gd(*args: str) -> str:
 class QuickPopup(QWidget):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("BigDataDesk — Control rápido")
+        self.setWindowTitle("BigDataDesk — Panel de control")
         self.setWindowIcon(QIcon.fromTheme("preferences-desktop-color"))
         self.setWindowFlags(
             Qt.WindowType.Window
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowCloseButtonHint
         )
-        self.setFixedWidth(400)
+        self.setFixedWidth(430)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
+        root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(8)
+
+        tabs = QTabWidget()
+        root.addWidget(tabs)
+
+        # --- Pestaña 1: Fondos ---
+        tab_wp = QWidget()
+        wp_layout = QVBoxLayout(tab_wp)
+        wp_layout.setContentsMargins(10, 12, 10, 10)
+        wp_layout.setSpacing(8)
 
         # Dynamic monitor selector (hidden automatically when only 1 screen is active)
         self.mon_widget = QWidget()
@@ -126,9 +195,8 @@ class QuickPopup(QWidget):
             self.mon_group.addButton(btn)
             self.mon_btns[sid] = btn
             mon_row.addWidget(btn)
-        root.addWidget(self.mon_widget)
+        wp_layout.addWidget(self.mon_widget)
 
-        # Wallpaper type
         type_row = QHBoxLayout()
         type_row.addWidget(QLabel("Tipo:"))
         self.type_group = QButtonGroup(self)
@@ -140,15 +208,13 @@ class QuickPopup(QWidget):
             self.type_group.addButton(btn)
             self.type_btns[tid] = btn
             type_row.addWidget(btn)
-        root.addLayout(type_row)
+        wp_layout.addLayout(type_row)
 
-        # Current wallpaper label
         self.file_label = QLabel("—")
         self.file_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.file_label.setStyleSheet("font-size: 11px; opacity: 0.85; padding: 2px 4px;")
-        root.addWidget(self.file_label)
+        wp_layout.addWidget(self.file_label)
 
-        # Prev / Next buttons
         nav_row = QHBoxLayout()
         self.btn_prev = QPushButton("◀ Anterior")
         self.btn_prev.setMinimumHeight(34)
@@ -158,9 +224,8 @@ class QuickPopup(QWidget):
         self.btn_next.clicked.connect(lambda: self._exec("wallpaper", "next"))
         nav_row.addWidget(self.btn_prev)
         nav_row.addWidget(self.btn_next)
-        root.addLayout(nav_row)
+        wp_layout.addLayout(nav_row)
 
-        # Auto-rotation checkbox + minutes (per active wallpaper type: video / static)
         rot_row = QHBoxLayout()
         self.rot_check = QCheckBox("Rotación automática")
         self.rot_check.toggled.connect(self._on_rot_toggled)
@@ -175,9 +240,64 @@ class QuickPopup(QWidget):
         rot_row.addStretch()
         rot_row.addWidget(self.rot_spin)
         rot_row.addWidget(self.rot_apply)
-        root.addLayout(rot_row)
+        wp_layout.addLayout(rot_row)
 
-        # Transparency quick toggle + custom opacity & blur sliders
+        dir_row = QHBoxLayout()
+        btn_vid_dir = QPushButton("Carpeta de videos")
+        btn_vid_dir.setIcon(QIcon.fromTheme("folder-videos"))
+        btn_vid_dir.clicked.connect(lambda: subprocess.Popen(["xdg-open", VIDEO_DIR]))
+        btn_stat_dir = QPushButton("Carpeta de estáticos")
+        btn_stat_dir.setIcon(QIcon.fromTheme("folder-pictures"))
+        btn_stat_dir.clicked.connect(lambda: subprocess.Popen(["xdg-open", STATIC_DIR]))
+        dir_row.addWidget(btn_vid_dir)
+        dir_row.addWidget(btn_stat_dir)
+        wp_layout.addLayout(dir_row)
+        wp_layout.addStretch()
+        tabs.addTab(tab_wp, "Fondos")
+
+        # --- Pestaña 2: Apariencia ---
+        tab_theme = QWidget()
+        theme_form = QFormLayout(tab_theme)
+        theme_form.setContentsMargins(12, 14, 12, 12)
+        theme_form.setSpacing(10)
+
+        self.theme_combo = QComboBox()
+        for slug, label in THEMES:
+            self.theme_combo.addItem(label, slug)
+        self.theme_combo.activated.connect(self._on_theme_selected)
+        theme_form.addRow("Tema:", self.theme_combo)
+
+        self.accent_combo = QComboBox()
+        self.accent_combo.addItem(color_icon("#7aa2f7"), "Dinámico (según fondo)", "dynamic")
+        for hex_val, label in ACCENTS:
+            self.accent_combo.addItem(color_icon(hex_val), f"{label} ({hex_val})", hex_val)
+        self.accent_combo.activated.connect(self._on_accent_selected)
+        theme_form.addRow("Acento:", self.accent_combo)
+
+        self.icons_combo = QComboBox()
+        for icon_id, label in ICONS:
+            self.icons_combo.addItem(label, icon_id)
+        self.icons_combo.activated.connect(self._on_icons_selected)
+        theme_form.addRow("Iconos:", self.icons_combo)
+
+        self.dyn_mon_label = QLabel("Origen dinámico:")
+        self.dyn_mon_combo = QComboBox()
+        self.dyn_mon_combo.activated.connect(self._on_dyn_mon_selected)
+        theme_form.addRow(self.dyn_mon_label, self.dyn_mon_combo)
+
+        btn_reload_colors = QPushButton("Recargar colores")
+        btn_reload_colors.setIcon(QIcon.fromTheme("view-refresh"))
+        btn_reload_colors.setToolTip("Re-extraer los colores del fondo de origen y reaplicar")
+        btn_reload_colors.clicked.connect(lambda: self._exec("reload-colors"))
+        theme_form.addRow("", btn_reload_colors)
+        tabs.addTab(tab_theme, "Apariencia")
+
+        # --- Pestaña 3: Cristal ---
+        tab_glass = QWidget()
+        glass_layout = QVBoxLayout(tab_glass)
+        glass_layout.setContentsMargins(10, 12, 10, 10)
+        glass_layout.setSpacing(10)
+
         tr_row = QHBoxLayout()
         tr_row.addWidget(QLabel("Estilo:"))
         self.tr_group = QButtonGroup(self)
@@ -193,7 +313,7 @@ class QuickPopup(QWidget):
         btn_reset.setToolTip("Restaurar Opacidad 90%, Desenfoque 14/15 y editores protegidos")
         btn_reset.clicked.connect(lambda: self._exec("reset"))
         tr_row.addWidget(btn_reset)
-        root.addLayout(tr_row)
+        glass_layout.addLayout(tr_row)
 
         self._op_timer = QTimer(self)
         self._op_timer.setSingleShot(True)
@@ -212,7 +332,7 @@ class QuickPopup(QWidget):
         op_row.addWidget(op_lbl)
         op_row.addWidget(self.op_slider)
         op_row.addWidget(self.op_val)
-        root.addLayout(op_row)
+        glass_layout.addLayout(op_row)
 
         self._blur_timer = QTimer(self)
         self._blur_timer.setSingleShot(True)
@@ -231,13 +351,43 @@ class QuickPopup(QWidget):
         blur_row.addWidget(blur_lbl)
         blur_row.addWidget(self.blur_slider)
         blur_row.addWidget(self.blur_val)
-        root.addLayout(blur_row)
+        glass_layout.addLayout(blur_row)
 
-        self.protect_check = QCheckBox("Proteger lectura (Kate y Okular opacos)")
+        bottom_row = QHBoxLayout()
+        self.protect_check = QCheckBox("Proteger lectura (Kate/Okular)")
+        self.protect_check.setToolTip("Mantiene Kate y Okular 100% opacos aunque el resto esté en Modo Cristal")
         self.protect_check.toggled.connect(self._on_protect_toggled)
-        root.addWidget(self.protect_check)
+        btn_darkly = QPushButton("Ajustes de Darkly")
+        btn_darkly.setIcon(QIcon.fromTheme("configure"))
+        btn_darkly.clicked.connect(lambda: subprocess.Popen(["darkly-settings6"]))
+        bottom_row.addWidget(self.protect_check)
+        bottom_row.addStretch()
+        bottom_row.addWidget(btn_darkly)
+        glass_layout.addLayout(bottom_row)
+        glass_layout.addStretch()
+        tabs.addTab(tab_glass, "Cristal")
 
         self._sync_ui()
+
+    def _on_theme_selected(self, idx: int) -> None:
+        slug = self.theme_combo.itemData(idx)
+        if slug:
+            self._exec("theme", str(slug))
+
+    def _on_accent_selected(self, idx: int) -> None:
+        hex_val = self.accent_combo.itemData(idx)
+        if hex_val:
+            self._exec("accent", str(hex_val))
+
+    def _on_icons_selected(self, idx: int) -> None:
+        icon_id = self.icons_combo.itemData(idx)
+        if icon_id:
+            self._exec("icons", str(icon_id))
+
+    def _on_dyn_mon_selected(self, idx: int) -> None:
+        val = self.dyn_mon_combo.itemData(idx)
+        if val:
+            self._exec("dynamic-monitor", str(val))
 
     def _on_protect_toggled(self, checked: bool) -> None:
         self._exec("protect-text", "on" if checked else "off")
@@ -272,14 +422,46 @@ class QuickPopup(QWidget):
         self._exec("rotation", "on" if self.rot_check.isChecked() else "off", str(self.rot_spin.value()))
 
     def _exec(self, *args: str) -> None:
-        run_gd(*args)
-        QTimer.singleShot(120, self._sync_ui)
+        proc = QProcess(self)
+        proc.finished.connect(lambda _code, _status, p=proc: (p.deleteLater(), self._sync_ui()))
+        proc.start(BIGDATADESK_BIN, list(args))
 
     def _sync_ui(self) -> None:
         try:
             st = json.loads(run_gd("status"))
         except json.JSONDecodeError:
             return
+
+        theme_slug = str(st.get("theme", "ethereal"))
+        t_idx = self.theme_combo.findData(theme_slug)
+        if t_idx >= 0:
+            self.theme_combo.blockSignals(True)
+            self.theme_combo.setCurrentIndex(t_idx)
+            self.theme_combo.blockSignals(False)
+
+        accent_hex = str(st.get("accent", "")).lower()
+        accent_mode = str(st.get("accent_mode", "manual"))
+        self.accent_combo.blockSignals(True)
+        if accent_hex.startswith("#") and len(accent_hex) == 7:
+            self.accent_combo.setItemIcon(0, color_icon(accent_hex))
+            self.accent_combo.setItemText(0, f"Dinámico ({accent_hex})")
+        else:
+            self.accent_combo.setItemText(0, "Dinámico (según fondo)")
+
+        if accent_mode == "dynamic":
+            self.accent_combo.setCurrentIndex(0)
+        else:
+            a_idx = self.accent_combo.findData(accent_hex)
+            if a_idx >= 0:
+                self.accent_combo.setCurrentIndex(a_idx)
+        self.accent_combo.blockSignals(False)
+
+        icons_id = str(st.get("icons", "Neonyt-Dark-Icons"))
+        i_idx = self.icons_combo.findData(icons_id)
+        if i_idx >= 0:
+            self.icons_combo.blockSignals(True)
+            self.icons_combo.setCurrentIndex(i_idx)
+            self.icons_combo.blockSignals(False)
 
         rot_on = bool(st.get("rotate_enabled", False))
         rot_min = int(st.get("rotate_minutes", 5))
@@ -292,7 +474,23 @@ class QuickPopup(QWidget):
 
         screens = st.get("screens", [])
         active_ids = {str(int(s["screen"])): s for s in screens if "screen" in s}
-        self.mon_widget.setVisible(len(active_ids) > 1)
+
+        multi_mon = len(active_ids) > 1
+        self.dyn_mon_label.setVisible(multi_mon)
+        self.dyn_mon_combo.setVisible(multi_mon)
+        if multi_mon:
+            dyn_mon = str(st.get("dynamic_monitor", "auto"))
+            self.dyn_mon_combo.blockSignals(True)
+            self.dyn_mon_combo.clear()
+            self.dyn_mon_combo.addItem("Automático (monitor activo)", "auto")
+            for sid in sorted(active_ids.keys(), key=int):
+                orient = "V" if active_ids[sid].get("vertical") else "H"
+                self.dyn_mon_combo.addItem(f"Solo Mon {int(sid) + 1} ({orient})", sid)
+            d_idx = self.dyn_mon_combo.findData(dyn_mon)
+            self.dyn_mon_combo.setCurrentIndex(d_idx if d_idx >= 0 else 0)
+            self.dyn_mon_combo.blockSignals(False)
+
+        self.mon_widget.setVisible(multi_mon)
         self.mon_btns["all"].setText("Ambas" if len(active_ids) == 2 else "Todas")
 
         for sid in ("0", "1", "2"):
