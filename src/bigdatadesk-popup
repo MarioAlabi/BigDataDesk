@@ -336,6 +336,25 @@ class QuickPopup(QWidget):
         op_row.addWidget(self.op_val)
         glass_layout.addLayout(op_row)
 
+        self._panel_op_timer = QTimer(self)
+        self._panel_op_timer.setSingleShot(True)
+        self._panel_op_timer.setInterval(120)
+        self._panel_op_timer.timeout.connect(self._commit_panel_opacity)
+
+        panel_op_row = QHBoxLayout()
+        panel_op_lbl = QLabel("Opacidad barra:")
+        panel_op_lbl.setMinimumWidth(98)
+        self.panel_op_slider = JumpSlider(25, 100)
+        self.panel_op_slider.valueChanged.connect(self._on_panel_opacity_changed)
+        self.panel_op_slider.sliderReleased.connect(self._commit_panel_opacity)
+        self.panel_op_val = QLabel("90%")
+        self.panel_op_val.setMinimumWidth(38)
+        self.panel_op_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        panel_op_row.addWidget(panel_op_lbl)
+        panel_op_row.addWidget(self.panel_op_slider)
+        panel_op_row.addWidget(self.panel_op_val)
+        glass_layout.addLayout(panel_op_row)
+
         self._blur_timer = QTimer(self)
         self._blur_timer.setSingleShot(True)
         self._blur_timer.setInterval(120)
@@ -368,9 +387,9 @@ class QuickPopup(QWidget):
         glass_layout.addLayout(bottom_row)
 
         sync_row = QHBoxLayout()
-        self.sync_panel_check = QCheckBox("Sincronizar barras de KDE")
+        self.sync_panel_check = QCheckBox("Sincronizar opacidad con ventanas")
         self.sync_panel_check.setToolTip(
-            "Opcional: sincroniza la opacidad y el difuminado de tus barras con BigDataDesk"
+            "Opcional: enlaza la opacidad de la barra con el slider de Opacidad de ventanas"
         )
         self.sync_panel_check.toggled.connect(self._on_sync_panel_toggled)
 
@@ -493,6 +512,11 @@ class QuickPopup(QWidget):
 
     def _on_opacity_changed(self, value: int) -> None:
         self.op_val.setText(f"{value}%")
+        if self.sync_panel_check.isChecked():
+            self.panel_op_slider.blockSignals(True)
+            self.panel_op_slider.setValue(value)
+            self.panel_op_slider.blockSignals(False)
+            self.panel_op_val.setText(f"{value}%")
         if not self.op_slider.isSliderDown():
             self._op_timer.start()
 
@@ -502,6 +526,15 @@ class QuickPopup(QWidget):
         tr_key = "reading" if val >= 100 else "glass"
         self.tr_btns[tr_key].setChecked(True)
         run_gd("opacity", str(val))
+
+    def _on_panel_opacity_changed(self, value: int) -> None:
+        self.panel_op_val.setText(f"{value}%")
+        if not self.panel_op_slider.isSliderDown():
+            self._panel_op_timer.start()
+
+    def _commit_panel_opacity(self) -> None:
+        self._panel_op_timer.stop()
+        run_gd("panel-opacity", str(self.panel_op_slider.value()))
 
     def _on_blur_changed(self, value: int) -> None:
         self.blur_val.setText(f"{value}/15")
@@ -705,9 +738,16 @@ class QuickPopup(QWidget):
 
         sync_panel_on = bool(st.get("sync_panel", False))
         has_pc = bool(st.get("has_panel_colorizer", False))
+        panel_op = max(25, min(100, int(st.get("panel_opacity", op))))
         self.sync_panel_check.blockSignals(True)
         self.sync_panel_check.setChecked(sync_panel_on)
         self.sync_panel_check.blockSignals(False)
+        self.panel_op_slider.setEnabled(not sync_panel_on)
+        if not self.panel_op_slider.isSliderDown() and not self._panel_op_timer.isActive():
+            self.panel_op_slider.blockSignals(True)
+            self.panel_op_slider.setValue(op if sync_panel_on else panel_op)
+            self.panel_op_slider.blockSignals(False)
+            self.panel_op_val.setText(f"{op if sync_panel_on else panel_op}%")
         self.btn_install_colorizer.setEnabled(True)
         self.btn_install_colorizer.setText(
             "Aplicar a barras" if has_pc else "Instalar y configurar"

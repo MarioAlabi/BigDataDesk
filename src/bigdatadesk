@@ -340,6 +340,7 @@ def detect_status() -> dict[str, object]:
     cur_wm = kread("kwinrulesrc", "bigdatadesk-kde-apps", "wmclass", KDE_GLASS_WMCLASS_BASE)
     protect_text = bool(state.get("protect_text", "org.kde.kate" not in cur_wm and r"org\.kde\.kate" not in cur_wm))
     sync_panel = bool(state.get("sync_panel", False))
+    panel_opacity = max(25, min(100, int(state.get("panel_opacity", apps_active))))
     has_panel_colorizer = os.path.isdir(
         os.path.expanduser("~/.local/share/plasma/plasmoids/luisbocanegra.panel.colorizer")
     ) or os.path.isdir("/usr/share/plasma/plasmoids/luisbocanegra.panel.colorizer")
@@ -371,6 +372,7 @@ def detect_status() -> dict[str, object]:
         "blur": blur_strength,
         "protect_text": protect_text,
         "sync_panel": sync_panel,
+        "panel_opacity": panel_opacity,
         "has_panel_colorizer": has_panel_colorizer,
         "wallpaper": wallpaper_mode,
         "monitor": monitor,
@@ -915,6 +917,7 @@ def apply_opacity(pct: int) -> None:
     sync_konsole_from_palette("", opacity=float(p["ptyxis_opacity"]))
     if bool(state.get("sync_panel", False)):
         sync_panel_colorizer(pct)
+        save_state({"panel_opacity": pct})
     run(["dbus-send", "--type=signal", "/DarklyStyle", "org.kde.Darkly.Style.reparseConfiguration"])
     run([qdbus_bin(), "org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
     save_state({"transparency": mode, "opacity": pct, "protect_text": protect_text})
@@ -922,9 +925,12 @@ def apply_opacity(pct: int) -> None:
 
 def sync_panel_colorizer(pct: int) -> None:
     """Sync panel transparency/blur natively on KDE panels and via Panel Colorizer if present."""
+    pct = max(25, min(100, pct))
     alpha = 0.98 if pct >= 100 else round(max(0.25, min(0.98, pct / 100.0)), 2)
     blur_behind = "true" if pct < 100 else "false"
     native_opacity = "opaque" if pct >= 100 else "translucent"
+    kwrite("kwinrc", "Effect-better-blur-dx", "BlurDocks", blur_behind)
+    run([qdbus_bin(), "org.kde.KWin", "/Effects", "org.kde.kwin.Effects.reconfigureEffect", "better_blur_dx"])
     js = f"""
 var ps = panels();
 for (var i = 0; i < ps.length; i++) {{
@@ -956,33 +962,20 @@ for (var i = 0; i < ps.length; i++) {{
     run([qdbus_bin(), "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js])
 
 
+def apply_panel_opacity(pct: int) -> None:
+    """Set independent panel opacity (25..100%) on KDE panels and Panel Colorizer."""
+    pct = max(25, min(100, pct))
+    save_state({"panel_opacity": pct})
+    sync_panel_colorizer(pct)
+
+
 def apply_sync_panel(enabled: bool) -> None:
-    """Enable or disable optional panel opacity & blur synchronization."""
+    """Enable or disable optional panel opacity & blur synchronization with window opacity."""
     state = save_state({"sync_panel": enabled})
-    kwrite("kwinrc", "Effect-better-blur-dx", "BlurDocks", "true" if enabled else "false")
-    run([qdbus_bin(), "org.kde.KWin", "/Effects", "org.kde.kwin.Effects.reconfigureEffect", "better_blur_dx"])
     if enabled:
         cur_opacity = int(state.get("opacity", 90))
+        save_state({"panel_opacity": cur_opacity})
         sync_panel_colorizer(cur_opacity)
-    else:
-        js = """
-var ps = panels();
-for (var i = 0; i < ps.length; i++) {
-    var ws = ps[i].widgets();
-    for (var j = 0; j < ws.length; j++) {
-        var w = ws[j];
-        if (w.type !== "luisbocanegra.panel.colorizer") continue;
-        w.currentConfigGroup = ["General"];
-        var raw = w.readConfig("globalSettings", "{}");
-        var gs = {};
-        try { gs = JSON.parse(raw); } catch (e) { gs = {}; }
-        if (gs.panel && gs.panel.normal) gs.panel.normal.blurBehind = false;
-        if (gs.widgets && gs.widgets.normal) gs.widgets.normal.blurBehind = false;
-        w.writeConfig("globalSettings", JSON.stringify(gs));
-    }
-}
-"""
-        run([qdbus_bin(), "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js])
 
 
 def _panel_colorizer_preset_path() -> str | None:
@@ -1528,7 +1521,7 @@ def apply_update() -> int:
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(
-            "Usage: bigdatadesk <status|theme|accent|icons|transparency|opacity|blur|protect-text|sync-panel|install-panel-colorizer|reset|monitor|dynamic-monitor|reload-colors|wallpaper|rotation|check-update|update>",
+            "Usage: bigdatadesk <status|theme|accent|icons|transparency|opacity|panel-opacity|blur|protect-text|sync-panel|install-panel-colorizer|reset|monitor|dynamic-monitor|reload-colors|wallpaper|rotation|check-update|update>",
             file=sys.stderr,
         )
         return 1
@@ -1548,6 +1541,8 @@ def main(argv: list[str]) -> int:
         apply_transparency(arg)
     elif cmd == "opacity":
         apply_opacity(int(arg))
+    elif cmd == "panel-opacity":
+        apply_panel_opacity(int(arg))
     elif cmd == "blur":
         apply_blur(int(arg))
     elif cmd == "protect-text":
