@@ -364,6 +364,13 @@ class QuickPopup(QWidget):
         bottom_row.addStretch()
         bottom_row.addWidget(btn_darkly)
         glass_layout.addLayout(bottom_row)
+
+        self.sync_panel_check = QCheckBox("Sincronizar barras de KDE")
+        self.sync_panel_check.setToolTip(
+            "Opcional: cambia las barras entre translúcido/opaco (y ajusta Panel Colorizer si está presente)"
+        )
+        self.sync_panel_check.toggled.connect(self._on_sync_panel_toggled)
+        glass_layout.addWidget(self.sync_panel_check)
         glass_layout.addStretch()
         tabs.addTab(tab_glass, "Cristal")
 
@@ -429,6 +436,9 @@ class QuickPopup(QWidget):
 
     def _on_protect_toggled(self, checked: bool) -> None:
         self._exec("protect-text", "on" if checked else "off")
+
+    def _on_sync_panel_toggled(self, checked: bool) -> None:
+        self._exec("sync-panel", "on" if checked else "off")
 
     def _on_opacity_changed(self, value: int) -> None:
         self.op_val.setText(f"{value}%")
@@ -641,6 +651,11 @@ class QuickPopup(QWidget):
         self.protect_check.blockSignals(True)
         self.protect_check.setChecked(protect_on)
         self.protect_check.blockSignals(False)
+
+        sync_panel_on = bool(st.get("sync_panel", False))
+        self.sync_panel_check.blockSignals(True)
+        self.sync_panel_check.setChecked(sync_panel_on)
+        self.sync_panel_check.blockSignals(False)
 
         cur = str(st.get("current_file", "")).strip()
         self.file_label.setText(cur if cur else "—")

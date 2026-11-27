@@ -339,6 +339,10 @@ def detect_status() -> dict[str, object]:
     blur_strength = max(1, min(15, int(kread("kwinrc", "Effect-better-blur-dx", "BlurStrength", "14"))))
     cur_wm = kread("kwinrulesrc", "bigdatadesk-kde-apps", "wmclass", KDE_GLASS_WMCLASS_BASE)
     protect_text = bool(state.get("protect_text", "org.kde.kate" not in cur_wm and r"org\.kde\.kate" not in cur_wm))
+    sync_panel = bool(state.get("sync_panel", False))
+    has_panel_colorizer = os.path.isdir(
+        os.path.expanduser("~/.local/share/plasma/plasmoids/luisbocanegra.panel.colorizer")
+    ) or os.path.isdir("/usr/share/plasma/plasmoids/luisbocanegra.panel.colorizer")
     ui_opacity = apps_active
     icons = kread("kdeglobals", "Icons", "Theme", "Neonyt-Dark-Icons")
     transparency_mode = "reading" if ui_opacity >= 100 else "glass"
@@ -366,6 +370,8 @@ def detect_status() -> dict[str, object]:
         "opacity": ui_opacity,
         "blur": blur_strength,
         "protect_text": protect_text,
+        "sync_panel": sync_panel,
+        "has_panel_colorizer": has_panel_colorizer,
         "wallpaper": wallpaper_mode,
         "monitor": monitor,
         "dynamic_monitor": str(state.get("dynamic_monitor", "auto")),
@@ -907,9 +913,55 @@ def apply_opacity(pct: int) -> None:
         kwrite("darklyrc", "Common", key, str(val))
 
     sync_konsole_from_palette("", opacity=float(p["ptyxis_opacity"]))
+    if bool(state.get("sync_panel", False)):
+        sync_panel_colorizer(pct)
     run(["dbus-send", "--type=signal", "/DarklyStyle", "org.kde.Darkly.Style.reparseConfiguration"])
     run([qdbus_bin(), "org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
     save_state({"transparency": mode, "opacity": pct, "protect_text": protect_text})
+
+
+def sync_panel_colorizer(pct: int) -> None:
+    """Sync panel transparency/blur natively on KDE panels and via Panel Colorizer if present."""
+    alpha = 0.98 if pct >= 100 else round(max(0.25, min(0.98, pct / 100.0)), 2)
+    blur_behind = "true" if pct < 100 else "false"
+    native_opacity = "opaque" if pct >= 100 else "translucent"
+    js = f"""
+var ps = panels();
+for (var i = 0; i < ps.length; i++) {{
+    ps[i].opacity = "{native_opacity}";
+    var ws = ps[i].widgets();
+    for (var j = 0; j < ws.length; j++) {{
+        var w = ws[j];
+        if (w.type !== "luisbocanegra.panel.colorizer") continue;
+        w.currentConfigGroup = ["General"];
+        var raw = w.readConfig("globalSettings", "{{}}");
+        var gs = {{}};
+        try {{ gs = JSON.parse(raw); }} catch (e) {{ gs = {{}}; }}
+        if (gs.panel && gs.panel.normal && gs.panel.normal.enabled) {{
+            gs.panel.normal.blurBehind = {blur_behind};
+            if (!gs.panel.normal.backgroundColor) gs.panel.normal.backgroundColor = {{}};
+            gs.panel.normal.backgroundColor.enabled = true;
+            gs.panel.normal.backgroundColor.alpha = {alpha};
+        }}
+        if (gs.widgets && gs.widgets.normal && gs.widgets.normal.enabled) {{
+            gs.widgets.normal.blurBehind = {blur_behind};
+            if (!gs.widgets.normal.backgroundColor) gs.widgets.normal.backgroundColor = {{}};
+            gs.widgets.normal.backgroundColor.enabled = true;
+            gs.widgets.normal.backgroundColor.alpha = {alpha};
+        }}
+        w.writeConfig("globalSettings", JSON.stringify(gs));
+    }}
+}}
+"""
+    run([qdbus_bin(), "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js])
+
+
+def apply_sync_panel(enabled: bool) -> None:
+    """Enable or disable optional Panel Colorizer opacity/blur synchronization."""
+    state = save_state({"sync_panel": enabled})
+    if enabled:
+        cur_opacity = int(state.get("opacity", 90))
+        sync_panel_colorizer(cur_opacity)
 
 
 def apply_protect_text(enabled: bool) -> None:
@@ -1326,7 +1378,7 @@ def apply_update() -> int:
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(
-            "Usage: bigdatadesk <status|theme|accent|icons|transparency|opacity|blur|protect-text|reset|monitor|dynamic-monitor|reload-colors|wallpaper|rotation|check-update|update>",
+            "Usage: bigdatadesk <status|theme|accent|icons|transparency|opacity|blur|protect-text|sync-panel|reset|monitor|dynamic-monitor|reload-colors|wallpaper|rotation|check-update|update>",
             file=sys.stderr,
         )
         return 1
@@ -1352,6 +1404,10 @@ def main(argv: list[str]) -> int:
         if arg not in ("on", "off"):
             raise SystemExit(f"Unknown protect-text flag: {arg}")
         apply_protect_text(arg == "on")
+    elif cmd == "sync-panel":
+        if arg not in ("on", "off"):
+            raise SystemExit(f"Unknown sync-panel flag: {arg}")
+        apply_sync_panel(arg == "on")
     elif cmd == "reset":
         apply_reset_visuals()
     elif cmd == "monitor":
