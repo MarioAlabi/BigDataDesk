@@ -957,11 +957,32 @@ for (var i = 0; i < ps.length; i++) {{
 
 
 def apply_sync_panel(enabled: bool) -> None:
-    """Enable or disable optional Panel Colorizer opacity/blur synchronization."""
+    """Enable or disable optional panel opacity & blur synchronization."""
     state = save_state({"sync_panel": enabled})
+    kwrite("kwinrc", "Effect-better-blur-dx", "BlurDocks", "true" if enabled else "false")
+    run([qdbus_bin(), "org.kde.KWin", "/Effects", "org.kde.kwin.Effects.reconfigureEffect", "better_blur_dx"])
     if enabled:
         cur_opacity = int(state.get("opacity", 90))
         sync_panel_colorizer(cur_opacity)
+    else:
+        js = """
+var ps = panels();
+for (var i = 0; i < ps.length; i++) {
+    var ws = ps[i].widgets();
+    for (var j = 0; j < ws.length; j++) {
+        var w = ws[j];
+        if (w.type !== "luisbocanegra.panel.colorizer") continue;
+        w.currentConfigGroup = ["General"];
+        var raw = w.readConfig("globalSettings", "{}");
+        var gs = {};
+        try { gs = JSON.parse(raw); } catch (e) { gs = {}; }
+        if (gs.panel && gs.panel.normal) gs.panel.normal.blurBehind = false;
+        if (gs.widgets && gs.widgets.normal) gs.widgets.normal.blurBehind = false;
+        w.writeConfig("globalSettings", JSON.stringify(gs));
+    }
+}
+"""
+        run([qdbus_bin(), "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js])
 
 
 def _panel_colorizer_preset_path() -> str | None:
@@ -1088,7 +1109,7 @@ for (var i = 0; i < ps.length; i++) {{
 }}
 """
     run([qdbus_bin(), "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js])
-    save_state({"sync_panel": True})
+    apply_sync_panel(True)
     return 0
 
 
@@ -1116,7 +1137,8 @@ def ensure_better_blur_defaults(protect_text: bool = True) -> None:
     kwrite("kwinrc", "Plugins", "better_blur_dxEnabled", "true")
     kwrite("kwinrc", "Plugins", "blurEnabled", "false")
     kwrite("kwinrc", "Effect-better-blur-dx", "BlurDecorations", "true")
-    kwrite("kwinrc", "Effect-better-blur-dx", "BlurDocks", "true")
+    sync_panel = bool(load_state().get("sync_panel", False))
+    kwrite("kwinrc", "Effect-better-blur-dx", "BlurDocks", "true" if sync_panel else "false")
     kwrite("kwinrc", "Effect-better-blur-dx", "BlurMenus", "true")
     kwrite("kwinrc", "Effect-better-blur-dx", "BlurMatching", "true")
     kwrite("kwinrc", "Effect-better-blur-dx", "BlurNonMatching", "false")
