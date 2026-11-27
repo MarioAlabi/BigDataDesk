@@ -81,8 +81,10 @@ stop_running_services() {
   systemctl --user stop bigdatadesk-tray-live.service 2>/dev/null || true
   pkill -x glassdesk-tray 2>/dev/null || true
   pkill -x bigdatadesk-tray 2>/dev/null || true
-  pkill -f "/bin/glassdesk-popup$" 2>/dev/null || true
-  pkill -f "/bin/bigdatadesk-popup$" 2>/dev/null || true
+  if [ "${BIGDATADESK_KEEP_POPUP:-0}" != "1" ]; then
+    pkill -f "/bin/glassdesk-popup$" 2>/dev/null || true
+    pkill -f "/bin/bigdatadesk-popup$" 2>/dev/null || true
+  fi
   rm -f "${XDG_RUNTIME_DIR:-/tmp}/glassdesk-tray.sock" "${XDG_RUNTIME_DIR:-/tmp}/bigdatadesk-tray.sock"
   sleep 0.2
 }

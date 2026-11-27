@@ -745,6 +745,11 @@ class QuickPopup(QWidget):
         proc = QProcess(self)
         self._upd_proc = proc
 
+        def on_output() -> None:
+            lines = bytes(proc.readAllStandardOutput()).decode("utf-8", errors="replace").strip().splitlines()
+            if lines:
+                self.upd_status_lbl.setText(lines[-1][:140])
+
         def on_done(code: int, _status) -> None:
             proc.deleteLater()
             self._upd_proc = None
@@ -758,6 +763,7 @@ class QuickPopup(QWidget):
                 self.upd_status_lbl.setText(f"Error al actualizar (código {code}): {err[:160]}")
                 self.btn_do_upd.setEnabled(True)
 
+        proc.readyReadStandardOutput.connect(on_output)
         proc.finished.connect(on_done)
         proc.start(BIGDATADESK_BIN, ["update"])
 

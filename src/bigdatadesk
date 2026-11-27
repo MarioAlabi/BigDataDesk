@@ -1643,6 +1643,7 @@ def apply_update() -> int:
         print("No se encontró el repositorio local de BigDataDesk.", file=sys.stderr)
         return 1
 
+    subprocess.run(["git", "-C", repo_dir, "fetch", "--quiet", "origin"], capture_output=True, text=True)
     behind_raw = run(["git", "-C", repo_dir, "rev-list", "--count", "HEAD..origin/main"])
     if behind_raw.isdigit() and int(behind_raw) > 0:
         pull = subprocess.run(["git", "-C", repo_dir, "pull", "--ff-only"], text=True)
@@ -1653,7 +1654,9 @@ def apply_update() -> int:
     if not os.path.isfile(installer):
         print(f"No existe {installer}", file=sys.stderr)
         return 1
-    res = subprocess.run([installer, "--skip-deps"], text=True)
+    env = os.environ.copy()
+    env["BIGDATADESK_KEEP_POPUP"] = "1"
+    res = subprocess.run([installer, "--skip-deps"], text=True, env=env)
     return res.returncode
 
 

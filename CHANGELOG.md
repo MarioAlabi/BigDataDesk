@@ -10,6 +10,8 @@
   - Nueva sección **«Optimización y ahorro»** en la pestaña **Fondos** de `bigdatadesk-popup` con selectores de resolución/FPS, botón **«Optimizar videos»**, checkbox **«Usar optimizadas»**, checkbox **«Pausar video cuando haya ventanas visibles»** y acceso directo a la carpeta `Optimizadas/`.
 - **Mejora visual en `bigdatadesk-popup`:**
   - `EqualTabBar`: las 4 pestañas ahora se reparten el ancho completo de la ventana de forma uniforme y sin flechas de desplazamiento.
+- **Corrección en actualización desde la interfaz (`bigdatadesk update`):**
+  - `install.sh` ya no mata `bigdatadesk-popup` cuando la actualización se lanza desde el propio panel (`BIGDATADESK_KEEP_POPUP=1`), evitando que el proceso se aborte a mitad de camino; además el popup muestra el progreso en vivo.
 - **Sincronización opcional de barras de KDE (`sync-panel`):**
   - Lanzador en el menú de aplicaciones (`~/.local/share/applications/bigdatadesk.desktop`) para abrir `bigdatadesk-popup` y reactivar `bigdatadesk-tray` si estaba cerrado.
   - Nuevo subcomando CLI `bigdatadesk sync-panel <on|off>` (desactivado por defecto para no ser intrusivo) y `bigdatadesk panel-opacity <25..100>` para controlar la opacidad de la barra por separado.
