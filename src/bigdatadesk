@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 
 STATE_FILE = os.path.expanduser("~/.config/bigdatadesk/state.json")
@@ -1239,7 +1240,9 @@ def apply_video_for_screen(
     timer_min = max(1, rotate_minutes) if rotate_enabled else 0
     random_js = "true" if rotate_enabled else "false"
     crossfade_js = "true" if rotate_enabled else "false"
-    pause_mode = 2 if pause_on_windows else 0
+    # If pause_on_windows is enabled, start with PauseMode=3 so Qt6 decodes the first frame
+    # instead of pausing on a black screen while bigdatadesk-popup is open.
+    pause_mode = 3 if pause_on_windows else 0
 
     js = f"""
 var ds = desktops();
@@ -1377,6 +1380,9 @@ def set_video_wallpaper(target: str | None = None, delta: int = 0) -> None:
         updates["last_video"] = chosen
 
     save_state(updates)
+    if pause_win:
+        time.sleep(0.45)
+        apply_pause_on_windows(True)
     sync_dynamic_after_wallpaper(screens)
 
 
