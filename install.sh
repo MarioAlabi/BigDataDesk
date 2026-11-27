@@ -133,6 +133,7 @@ do_uninstall() {
   log "Eliminando binarios y autostart..."
   rm -f "$LOCAL_BIN/bigdatadesk" "$LOCAL_BIN/bigdatadesk-popup" "$LOCAL_BIN/bigdatadesk-tray"
   rm -f "$HOME/.config/autostart/bigdatadesk-tray.desktop"
+  rm -f "$HOME/.local/share/applications/bigdatadesk.desktop"
   rm -f "$HOME/.local/share/color-schemes/BigDataDesk"*.colors
   rm -f "$HOME/.local/share/org.gnome.Ptyxis/palettes/BigDataDesk "*.palette
   rm -f "$HOME/.local/share/konsole/BigDataDesk.profile" "$HOME/.local/share/konsole/BigDataDesk.colorscheme"
@@ -367,6 +368,21 @@ Icon=preferences-desktop-color
 Terminal=false
 Categories=Settings;DesktopSettings;
 X-KDE-autostart-phase=2
+OnlyShowIn=KDE;
+EOF
+
+  log "Instalando lanzador de menú en $HOME/.local/share/applications/bigdatadesk.desktop..."
+  mkdir -p "$HOME/.local/share/applications"
+  cat > "$HOME/.local/share/applications/bigdatadesk.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=BigDataDesk
+Comment=Selector rápido de temas, acentos, transparencia y fondos para KDE
+Exec=sh -c 'pgrep -f "/bin/bigdatadesk-tray$" >/dev/null || nohup "$LOCAL_BIN/bigdatadesk-tray" </dev/null >/dev/null 2>&1 & exec "$LOCAL_BIN/bigdatadesk-popup"'
+Icon=preferences-desktop-color
+Terminal=false
+Categories=Settings;DesktopSettings;
+StartupNotify=false
 OnlyShowIn=KDE;
 EOF
 

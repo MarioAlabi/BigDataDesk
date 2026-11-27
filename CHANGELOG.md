@@ -4,6 +4,7 @@
 
 ### Añadido
 - **Sincronización opcional de barras de KDE (`sync-panel`):**
+  - Lanzador en el menú de aplicaciones (`~/.local/share/applications/bigdatadesk.desktop`) para abrir `bigdatadesk-popup` y reactivar `bigdatadesk-tray` si estaba cerrado.
   - Nuevo subcomando CLI `bigdatadesk sync-panel <on|off>` (desactivado por defecto para no ser intrusivo) y `bigdatadesk panel-opacity <25..100>` para controlar la opacidad de la barra por separado.
   - Nuevo subcomando CLI `bigdatadesk install-panel-colorizer`: instala **Panel Colorizer** en `~/.local` (Fedora `dnf` / Arch `pacman`) y configura únicamente transparencia + difuminado en las barras existentes sin modificar su distribución, tamaño ni widgets.
   - Nuevo slider **"Opacidad barra"** (`25%–100%`), checkbox **"Sincronizar opacidad con ventanas"**, icono informativo (`ⓘ`) y botón **"Instalar y configurar"** / **"Aplicar a barras"** en la pestaña **Cristal** de `bigdatadesk-popup`.
